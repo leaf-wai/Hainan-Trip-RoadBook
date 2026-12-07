@@ -1,0 +1,898 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Calendar,
+  Cloud,
+  CloudOff,
+  Compass,
+  Download,
+  Eraser,
+  KeyRound,
+  Map as MapIcon,
+  MapPin,
+  Navigation,
+  Plus,
+  RotateCcw,
+  Route,
+  Upload,
+  ListChecks,
+  Undo2,
+} from 'lucide-react';
+import { DAY_COLORS, createDefaultRoadbook } from './data/defaultItinerary';
+import {
+  AmapConfigInput,
+  AmapServerStatus,
+  DayPlan,
+  DayRouteMetrics,
+  HotelItem,
+  MapPickRequest,
+  MealItem,
+  MealType,
+  RoadbookData,
+  SpotItem,
+} from './types/roadbook';
+import { formatDuration, generateId } from './utils/geo';
+import { reverseGeocodeHainan } from './services/amapService';
+import {
+  clearAmapConfigOnServer,
+  fetchAmapStatus,
+  fetchRoadbookFromServer,
+  saveAmapConfigToServer,
+  saveRoadbookToServer,
+} from './services/apiClient';
+import { MapPanel } from './components/MapPanel';
+import { DayCard } from './components/DayCard';
+import { AmapConfigModal } from './components/AmapConfigModal';
+
+const LEGACY_STORAGE_KEYS = [
+  'hainan_roadbook_data_v1',
+  'hainan_roadbook_amap_config_v1',
+];
+
+const DEFAULT_AMAP_STATUS: AmapServerStatus = {
+  configured: false,
+  hasSecurityCode: false,
+  useRealDriving: true,
+  updatedAt: null,
+};
+
+interface ToastState {
+  message: string;
+  undoSnapshot?: RoadbookData;
+}
+
+export function App() {
+  const [roadbook, setRoadbook] = useState<RoadbookData>(createDefaultRoadbook);
+  const [amapStatus, setAmapStatus] = useState<AmapServerStatus>(DEFAULT_AMAP_STATUS);
+  const [syncState, setSyncState] = useState<'loading' | 'saving' | 'saved' | 'error'>('loading');
+  const [hydratedFromServer, setHydratedFromServer] = useState(false);
+  const [selectedDayId, setSelectedDayId] = useState<string | 'all'>('all');
+  const [focusedMarkerId, setFocusedMarkerId] = useState<string | null>(null);
+  const [routeMetrics, setRouteMetrics] = useState<Record<string, DayRouteMetrics>>({});
+  const [configModalOpen, setConfigModalOpen] = useState(false);
+  const [pickRequest, setPickRequest] = useState<MapPickRequest | null>(null);
+  const [pickedSpotDraft, setPickedSpotDraft] = useState<{
+    dayId: string;
+    name: string;
+    city: string;
+    address: string;
+    lng: number;
+    lat: number;
+  } | null>(null);
+  const [mobileTab, setMobileTab] = useState<'itinerary' | 'map'>('itinerary');
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const itineraryEndRef = useRef<HTMLDivElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const skipNextSaveRef = useRef(true);
+
+  const showToast = useCallback((message: string, undoSnapshot?: RoadbookData) => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ message, undoSnapshot });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 4500);
+  }, []);
+
+  // Purge any legacy browser localStorage keys so neither itinerary nor API key stays in browser storage
+  useEffect(() => {
+    try {
+      for (const k of LEGACY_STORAGE_KEYS) {
+        localStorage.removeItem(k);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Hydrate itinerary & AMap server status on mount
+  useEffect(() => {
+    let active = true;
+
+    async function hydrate() {
+      try {
+        const [rbRes, amapRes] = await Promise.all([
+          fetchRoadbookFromServer(),
+          fetchAmapStatus(),
+        ]);
+
+        if (!active) return;
+
+        setAmapStatus(amapRes);
+
+        if (rbRes.exists && rbRes.data) {
+          skipNextSaveRef.current = true;
+          setRoadbook(rbRes.data);
+          setSyncState('saved');
+        } else {
+          // Seed initial default itinerary onto the server
+          const initial = createDefaultRoadbook();
+          skipNextSaveRef.current = true;
+          setRoadbook(initial);
+          await saveRoadbookToServer(initial);
+          if (active) setSyncState('saved');
+        }
+      } catch (err) {
+        console.error('Server hydration error:', err);
+        if (active) {
+          setSyncState('error');
+          showToast('连接后端存储服务失败，请确认服务端已启动');
+        }
+      } finally {
+        if (active) setHydratedFromServer(true);
+      }
+    }
+
+    hydrate();
+    return () => {
+      active = false;
+    };
+  }, [showToast]);
+
+  // Persist roadbook changes to backend server (debounced)
+  useEffect(() => {
+    if (!hydratedFromServer) return;
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
+
+    setSyncState('saving');
+    const timer = window.setTimeout(async () => {
+      try {
+        await saveRoadbookToServer(roadbook);
+        setSyncState('saved');
+      } catch (err) {
+        console.error('Save roadbook failed:', err);
+        setSyncState('error');
+      }
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [roadbook, hydratedFromServer]);
+
+  // Aggregate summary stats
+  const summaryStats = useMemo(() => {
+    const totalSpots = roadbook.days.reduce((sum, d) => sum + d.spots.length, 0);
+    const totalDistanceKm = Object.values(routeMetrics).reduce((sum, m) => sum + m.distanceKm, 0);
+    const totalDurationMin = Object.values(routeMetrics).reduce((sum, m) => sum + m.durationMin, 0);
+    return {
+      totalDays: roadbook.days.length,
+      totalSpots,
+      totalDistanceKm,
+      totalDurationMin,
+    };
+  }, [roadbook.days, routeMetrics]);
+
+  // --- Day CRUD ---
+  const handleAddDay = () => {
+    const nextIndex = roadbook.days.length;
+    const newDayId = generateId('day');
+    const newDay: DayPlan = {
+      id: newDayId,
+      title: `第 ${nextIndex + 1} 天 · 自定义环岛行程`,
+      region: '海南环岛',
+      color: DAY_COLORS[nextIndex % DAY_COLORS.length],
+      summary: '',
+      spots: [],
+      meals: {
+        breakfast: { id: generateId('meal-b'), mealType: 'breakfast', name: '', notes: '' },
+        lunch: { id: generateId('meal-l'), mealType: 'lunch', name: '', notes: '' },
+        dinner: { id: generateId('meal-d'), mealType: 'dinner', name: '', notes: '' },
+      },
+      hotel: {
+        id: generateId('hotel'),
+        name: '',
+        priceRange: '',
+        notes: '',
+      },
+    };
+
+    setRoadbook((prev) => ({
+      ...prev,
+      days: [...prev.days, newDay],
+    }));
+    setSelectedDayId(newDayId);
+    showToast(`已新增 Day ${nextIndex + 1}，可继续添加景点、三餐与住宿`);
+    setTimeout(() => {
+      itineraryEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }, 80);
+  };
+
+  const handleDeleteDay = (dayId: string) => {
+    if (roadbook.days.length <= 1) return;
+    const snapshot = roadbook;
+    const targetIdx = roadbook.days.findIndex((d) => d.id === dayId);
+    setRoadbook((prev) => ({
+      ...prev,
+      days: prev.days.filter((d) => d.id !== dayId),
+    }));
+    if (selectedDayId === dayId) {
+      setSelectedDayId('all');
+    }
+    showToast(`已删除 Day ${targetIdx + 1}，地图轨迹已实时更新`, snapshot);
+  };
+
+  const handleUpdateDayMeta = (
+    dayId: string,
+    patch: Partial<Pick<DayPlan, 'title' | 'region' | 'summary'>>,
+  ) => {
+    setRoadbook((prev) => ({
+      ...prev,
+      days: prev.days.map((d) => (d.id === dayId ? { ...d, ...patch } : d)),
+    }));
+  };
+
+  // --- Spot CRUD ---
+  const handleAddSpot = (dayId: string, spot: SpotItem) => {
+    setRoadbook((prev) => ({
+      ...prev,
+      days: prev.days.map((d) =>
+        d.id === dayId ? { ...d, spots: [...d.spots, spot] } : d,
+      ),
+    }));
+    setFocusedMarkerId(spot.id);
+    showToast(`已添加「${spot.name}」，地图轨迹已实时更新`);
+  };
+
+  const handleUpdateSpot = (dayId: string, spotId: string, patch: Partial<SpotItem>) => {
+    setRoadbook((prev) => ({
+      ...prev,
+      days: prev.days.map((d) =>
+        d.id === dayId
+          ? {
+              ...d,
+              spots: d.spots.map((s) => (s.id === spotId ? { ...s, ...patch } : s)),
+            }
+          : d,
+      ),
+    }));
+  };
+
+  const handleDeleteSpot = (dayId: string, spotId: string) => {
+    const snapshot = roadbook;
+    const spotName =
+      roadbook.days.find((d) => d.id === dayId)?.spots.find((s) => s.id === spotId)?.name || '景点';
+    setRoadbook((prev) => ({
+      ...prev,
+      days: prev.days.map((d) =>
+        d.id === dayId ? { ...d, spots: d.spots.filter((s) => s.id !== spotId) } : d,
+      ),
+    }));
+    if (focusedMarkerId === spotId) {
+      setFocusedMarkerId(null);
+    }
+    showToast(`已删除「${spotName}」，地图轨迹已重新绘制`, snapshot);
+  };
+
+  const handleMoveSpot = (dayId: string, spotId: string, direction: 'up' | 'down') => {
+    setRoadbook((prev) => ({
+      ...prev,
+      days: prev.days.map((d) => {
+        if (d.id !== dayId) return d;
+        const idx = d.spots.findIndex((s) => s.id === spotId);
+        if (idx === -1) return d;
+        const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+        if (swapIdx < 0 || swapIdx >= d.spots.length) return d;
+        const nextSpots = [...d.spots];
+        [nextSpots[idx], nextSpots[swapIdx]] = [nextSpots[swapIdx], nextSpots[idx]];
+        return { ...d, spots: nextSpots };
+      }),
+    }));
+  };
+
+  // --- Meals & Hotel CRUD ---
+  const handleUpdateMeal = (dayId: string, mealType: MealType, patch: Partial<MealItem>) => {
+    let targetMealId: string | null = null;
+    setRoadbook((prev) => ({
+      ...prev,
+      days: prev.days.map((d) => {
+        if (d.id !== dayId) return d;
+        const updatedMeal = { ...d.meals[mealType], ...patch };
+        if (typeof patch.lng === 'number' && typeof patch.lat === 'number') {
+          targetMealId = updatedMeal.id;
+        }
+        return {
+          ...d,
+          meals: {
+            ...d.meals,
+            [mealType]: updatedMeal,
+          },
+        };
+      }),
+    }));
+    if (targetMealId) {
+      setFocusedMarkerId(targetMealId);
+    }
+  };
+
+  const handleClearMeal = (dayId: string, mealType: MealType) => {
+    setRoadbook((prev) => ({
+      ...prev,
+      days: prev.days.map((d) => {
+        if (d.id !== dayId) return d;
+        const current = d.meals[mealType];
+        return {
+          ...d,
+          meals: {
+            ...d.meals,
+            [mealType]: {
+              id: current.id,
+              mealType,
+              name: '',
+              notes: '',
+              city: undefined,
+              address: undefined,
+              lng: undefined,
+              lat: undefined,
+            },
+          },
+        };
+      }),
+    }));
+    showToast('已清空该餐点并同步移除地图标点');
+  };
+
+  const handleUpdateHotel = (dayId: string, patch: Partial<HotelItem>) => {
+    let targetHotelId: string | null = null;
+    setRoadbook((prev) => ({
+      ...prev,
+      days: prev.days.map((d) => {
+        if (d.id !== dayId) return d;
+        const updatedHotel = { ...d.hotel, ...patch };
+        if (typeof patch.lng === 'number' && typeof patch.lat === 'number') {
+          targetHotelId = updatedHotel.id;
+        }
+        return {
+          ...d,
+          hotel: updatedHotel,
+        };
+      }),
+    }));
+    if (targetHotelId) {
+      setFocusedMarkerId(targetHotelId);
+    }
+  };
+
+  const handleClearHotel = (dayId: string) => {
+    setRoadbook((prev) => ({
+      ...prev,
+      days: prev.days.map((d) => {
+        if (d.id !== dayId) return d;
+        return {
+          ...d,
+          hotel: {
+            id: d.hotel.id,
+            name: '',
+            priceRange: '',
+            notes: '',
+            city: undefined,
+            address: undefined,
+            lng: undefined,
+            lat: undefined,
+          },
+        };
+      }),
+    }));
+    showToast('已清空当晚酒店并实时更新地图');
+  };
+
+  // --- Map Pick Handler ---
+  const handleStartMapPick = (req: MapPickRequest) => {
+    setPickRequest(req);
+    setMobileTab('map');
+  };
+
+  const handleMapPicked = useCallback(
+    async (lng: number, lat: number) => {
+      if (!pickRequest) return;
+      const req = pickRequest;
+      setPickRequest(null);
+
+      const geo = await reverseGeocodeHainan(lng, lat);
+
+      if (req.targetType === 'new-spot') {
+        setPickedSpotDraft({
+          dayId: req.dayId,
+          name: geo.name,
+          city: geo.city,
+          address: geo.address,
+          lng,
+          lat,
+        });
+        setMobileTab('itinerary');
+        showToast(`已拾取坐标「${geo.name}」，请确认并添加到行程`);
+        return;
+      }
+
+      if (req.targetType === 'hotel') {
+        setRoadbook((prev) => ({
+          ...prev,
+          days: prev.days.map((d) => {
+            if (d.id !== req.dayId) return d;
+            const nextHotel: HotelItem = {
+              ...d.hotel,
+              name: d.hotel.name.trim() ? d.hotel.name : geo.name,
+              city: geo.city,
+              address: geo.address,
+              lng,
+              lat,
+            };
+            setFocusedMarkerId(nextHotel.id);
+            return { ...d, hotel: nextHotel };
+          }),
+        }));
+        showToast(`已更新住宿酒店定位：${geo.city}`);
+        return;
+      }
+
+      // Breakfast / Lunch / Dinner
+      const mealType = req.targetType;
+      setRoadbook((prev) => ({
+        ...prev,
+        days: prev.days.map((d) => {
+          if (d.id !== req.dayId) return d;
+          const prevMeal = d.meals[mealType];
+          const nextMeal: MealItem = {
+            ...prevMeal,
+            name: prevMeal.name.trim() ? prevMeal.name : geo.name,
+            city: geo.city,
+            address: geo.address,
+            lng,
+            lat,
+          };
+          setFocusedMarkerId(nextMeal.id);
+          return {
+            ...d,
+            meals: {
+              ...d.meals,
+              [mealType]: nextMeal,
+            },
+          };
+        }),
+      }));
+      showToast(`已更新餐点地图定位：${geo.city}`);
+    },
+    [pickRequest, showToast],
+  );
+
+  // --- Export / Import / Reset ---
+  const handleExportJson = () => {
+    const blob = new Blob([JSON.stringify(roadbook, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${roadbook.title || '海南逆时针环岛路书'}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('路书 JSON 文件已导出');
+  };
+
+  const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result)) as RoadbookData;
+        if (parsed && Array.isArray(parsed.days) && parsed.days.length > 0) {
+          setRoadbook(parsed);
+          setSelectedDayId('all');
+          showToast(`成功导入路书：共 ${parsed.days.length} 天行程`);
+        } else {
+          showToast('文件格式不正确，请选择本应用导出的路书 JSON');
+        }
+      } catch {
+        showToast('解析 JSON 失败，请检查文件内容');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleClearAll = () => {
+    const snapshot = roadbook;
+    const blankDay: DayPlan = {
+      id: generateId('day'),
+      title: '第 1 天 · 自定义环岛行程',
+      region: '海南环岛',
+      color: DAY_COLORS[0],
+      summary: '',
+      spots: [],
+      meals: {
+        breakfast: { id: generateId('meal-b'), mealType: 'breakfast', name: '', notes: '' },
+        lunch: { id: generateId('meal-l'), mealType: 'lunch', name: '', notes: '' },
+        dinner: { id: generateId('meal-d'), mealType: 'dinner', name: '', notes: '' },
+      },
+      hotel: {
+        id: generateId('hotel'),
+        name: '',
+        priceRange: '',
+        notes: '',
+      },
+    };
+    setRoadbook((prev) => ({
+      ...prev,
+      days: [blankDay],
+    }));
+    setSelectedDayId('all');
+    setFocusedMarkerId(null);
+    setPickRequest(null);
+    showToast('已一键清空预置数据，现在可从空白 Day 1 自由规划', snapshot);
+  };
+
+  const handleResetDefault = () => {
+    const snapshot = roadbook;
+    setRoadbook(createDefaultRoadbook());
+    setSelectedDayId('all');
+    setFocusedMarkerId(null);
+    setPickRequest(null);
+    showToast('已恢复默认 7 天海南逆时针环岛经典路书', snapshot);
+  };
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#FAF8F4] text-[#172326]">
+      {/* Top Compact Editorial Header */}
+      <header className="z-30 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200/85 bg-white/95 px-4 py-2.5 backdrop-blur-md">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#0E6B74] to-[#0A4D54] text-white shadow-sm">
+            <Compass className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={roadbook.title}
+                onChange={(e) => setRoadbook((p) => ({ ...p, title: e.target.value }))}
+                className="w-[190px] sm:w-[225px] rounded bg-transparent px-1 -ml-1 text-base font-bold text-[#172326] hover:bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0E6B74]/20"
+                style={{ fontFamily: "'Noto Serif SC', serif" }}
+              />
+              <span className="hidden sm:inline-flex shrink-0 items-center gap-1 rounded-full bg-orange-50 px-2 py-0.5 text-[11px] font-semibold text-[#E86A33] border border-orange-200/70">
+                <Route className="h-3 w-3" />
+                逆时针环岛
+              </span>
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] text-slate-500">
+              <label className="inline-flex items-center gap-1 cursor-pointer hover:text-slate-800">
+                <Calendar className="h-3 w-3 text-[#0E6B74]" />
+                <span>出发:</span>
+                <input
+                  type="date"
+                  value={roadbook.startDate}
+                  onChange={(e) => setRoadbook((p) => ({ ...p, startDate: e.target.value }))}
+                  className="bg-transparent font-medium text-slate-700 focus:outline-none cursor-pointer"
+                />
+              </label>
+              <span className="hidden md:inline text-slate-300">|</span>
+              <span className="inline-flex items-center gap-1 font-medium text-slate-700">
+                <MapPin className="h-3 w-3 text-[#0E6B74]" />
+                {summaryStats.totalDays} 天 · {summaryStats.totalSpots} 景点
+              </span>
+              {summaryStats.totalDistanceKm > 0 && (
+                <span className="hidden sm:inline-flex items-center gap-1 font-medium text-[#0E6B74]">
+                  <Navigation className="h-3 w-3" />
+                  全程约 {summaryStats.totalDistanceKm} km · {formatDuration(summaryStats.totalDurationMin)}
+                </span>
+              )}
+              <span
+                className={`hidden xl:inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                  syncState === 'error'
+                    ? 'bg-rose-50 text-rose-600'
+                    : syncState === 'saving' || syncState === 'loading'
+                      ? 'bg-amber-50 text-amber-700'
+                      : 'bg-emerald-50 text-emerald-700'
+                }`}
+                title="行程数据实时保存在服务端 server/data/roadbook.json"
+              >
+                {syncState === 'error' ? (
+                  <>
+                    <CloudOff className="h-3 w-3" />
+                    服务端未连接
+                  </>
+                ) : syncState === 'saving' || syncState === 'loading' ? (
+                  <>
+                    <Cloud className="h-3 w-3 animate-pulse" />
+                    正在同步...
+                  </>
+                ) : (
+                  <>
+                    <Cloud className="h-3 w-3" />
+                    已存服务端
+                  </>
+                )}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Right Toolbar Actions */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setConfigModalOpen(true)}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition border ${
+              amapStatus.configured
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                : 'bg-[#FAF8F4] text-slate-700 border-slate-200 hover:bg-teal-50 hover:text-[#0E6B74]'
+            }`}
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              {amapStatus.configured ? '高德 Key 已配置' : '高德地图配置'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition"
+            title="导出路书 JSON"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">导出</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition"
+            title="导入路书 JSON"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">导入</span>
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json"
+            onChange={handleImportJson}
+            className="hidden"
+          />
+
+          <button
+            type="button"
+            onClick={handleClearAll}
+            className="inline-flex items-center gap-1 rounded-xl border border-rose-200/80 bg-rose-50/70 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition"
+            title="一键清除所有预置天数、景点、三餐与住宿，从空白开始规划"
+          >
+            <Eraser className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">一键清空</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResetDefault}
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-teal-50 hover:text-[#0E6B74] hover:border-teal-200 transition"
+            title="恢复默认海南逆时针 7 日路书模板"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">默认模板</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Mobile Tab Switcher (< lg) */}
+      <div className="flex shrink-0 border-b border-slate-200 bg-white p-1.5 lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileTab('itinerary')}
+          className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+            mobileTab === 'itinerary'
+              ? 'bg-[#0E6B74] text-white shadow-xs'
+              : 'text-slate-600'
+          }`}
+        >
+          <ListChecks className="h-4 w-4" />
+          行程路书 ({roadbook.days.length}天)
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab('map')}
+          className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+            mobileTab === 'map'
+              ? 'bg-[#0E6B74] text-white shadow-xs'
+              : 'text-slate-600'
+          }`}
+        >
+          <MapIcon className="h-4 w-4" />
+          高德轨迹地图
+        </button>
+      </div>
+
+      {/* Main Split Body: Left Itinerary Panel + Right Map Panel */}
+      <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        {/* Left Pane: Itinerary Roadbook */}
+        <aside
+          className={`flex h-full w-full flex-col border-r border-slate-200/90 bg-[#FAF8F4] lg:w-[480px] xl:w-[520px] shrink-0 ${
+            mobileTab === 'itinerary' ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
+          {/* Sticky Day Filter Strip inside Itinerary */}
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-[#FAF8F4]/95 px-3.5 py-2.5">
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                onClick={() => setSelectedDayId('all')}
+                className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                  selectedDayId === 'all'
+                    ? 'bg-[#172326] text-white shadow-xs'
+                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                全部
+              </button>
+              {roadbook.days.map((d, idx) => {
+                const active = selectedDayId === d.id;
+                return (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => setSelectedDayId(active ? 'all' : d.id)}
+                    className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold transition border ${
+                      active
+                        ? 'border-transparent text-white shadow-xs'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                    style={active ? { backgroundColor: d.color } : undefined}
+                  >
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: active ? '#fff' : d.color }}
+                    />
+                    D{idx + 1}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleAddDay}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#E86A33] px-2.5 py-1 text-[11px] font-semibold text-white shadow-xs hover:bg-[#D55A24] transition"
+            >
+              <Plus className="h-3 w-3" />
+              加一天
+            </button>
+          </div>
+
+          {/* Scrollable Day Cards */}
+          <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+            {roadbook.days.map((day, idx) => (
+              <DayCard
+                key={day.id}
+                day={day}
+                dayIndex={idx}
+                startDate={roadbook.startDate}
+                isSelected={selectedDayId === day.id}
+                canDelete={roadbook.days.length > 1}
+                metrics={routeMetrics[day.id]}
+                focusedMarkerId={focusedMarkerId}
+                activePickRequest={pickRequest}
+                pickedSpotDraft={pickedSpotDraft}
+                onConsumePickedSpotDraft={() => setPickedSpotDraft(null)}
+                onSelectDay={(id) =>
+                  setSelectedDayId((prev) => (prev === id ? 'all' : id))
+                }
+                onFocusMarker={(markerId) => {
+                  setFocusedMarkerId(markerId);
+                  setMobileTab('map');
+                }}
+                onUpdateDayMeta={handleUpdateDayMeta}
+                onDeleteDay={handleDeleteDay}
+                onAddSpot={handleAddSpot}
+                onUpdateSpot={handleUpdateSpot}
+                onDeleteSpot={handleDeleteSpot}
+                onMoveSpot={handleMoveSpot}
+                onUpdateMeal={handleUpdateMeal}
+                onClearMeal={handleClearMeal}
+                onUpdateHotel={handleUpdateHotel}
+                onClearHotel={handleClearHotel}
+                onStartMapPick={handleStartMapPick}
+              />
+            ))}
+
+            {/* Bottom Add Day CTA */}
+            <button
+              type="button"
+              onClick={handleAddDay}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300/90 bg-white/70 py-4 text-sm font-semibold text-slate-600 hover:border-[#0E6B74] hover:bg-teal-50/40 hover:text-[#0E6B74] transition"
+            >
+              <Plus className="h-4 w-4" />
+              新增一天自驾行程（Day {roadbook.days.length + 1}）
+            </button>
+
+            <div ref={itineraryEndRef} className="h-4" />
+          </div>
+        </aside>
+
+        {/* Right Pane: Interactive AMap / Preview Map */}
+        <section
+          className={`relative h-full flex-1 ${
+            mobileTab === 'map' ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          <MapPanel
+            days={roadbook.days}
+            selectedDayId={selectedDayId}
+            onSelectDay={setSelectedDayId}
+            focusedMarkerId={focusedMarkerId}
+            onFocusMarker={setFocusedMarkerId}
+            amapStatusInfo={amapStatus}
+            onOpenAmapConfig={() => setConfigModalOpen(true)}
+            pickRequest={pickRequest}
+            onCancelPick={() => setPickRequest(null)}
+            onMapPicked={handleMapPicked}
+            onMetricsUpdate={setRouteMetrics}
+          />
+        </section>
+      </main>
+
+      {/* AMap Key Configuration Modal (server-side storage, never shows secrets) */}
+      <AmapConfigModal
+        open={configModalOpen}
+        status={amapStatus}
+        onClose={() => setConfigModalOpen(false)}
+        onSave={async (payload: AmapConfigInput) => {
+          const updated = await saveAmapConfigToServer(payload);
+          setAmapStatus(updated);
+          showToast(
+            updated.configured
+              ? '高德密钥已保存至服务端（前端隐藏），正在加载高德地图...'
+              : '配置已更新',
+          );
+        }}
+        onClear={async () => {
+          const updated = await clearAmapConfigOnServer();
+          setAmapStatus(updated);
+          showToast('已清除服务端高德密钥，已切换回预览底图模式');
+        }}
+      />
+
+      {/* Toast Notification with Optional Undo */}
+      {toast && (
+        <div className="fixed bottom-5 left-4 z-[2500] max-w-sm animate-fade-in">
+          <div className="flex items-center gap-3 rounded-xl bg-[#172326] px-4 py-2.5 text-xs font-medium text-white shadow-xl">
+            <span>{toast.message}</span>
+            {toast.undoSnapshot && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRoadbook(toast.undoSnapshot!);
+                  setToast(null);
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:bg-white/25 transition"
+              >
+                <Undo2 className="h-3 w-3" />
+                撤销
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
