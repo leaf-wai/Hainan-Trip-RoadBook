@@ -38,7 +38,7 @@ export function estimateDrivingMinutes(distanceKm: number): number {
 
 /**
  * Builds the ordered driving waypoints for a given day:
- * Starts from previous day's hotel (if available) -> day's spots -> day's hotel (if coordinates set).
+ * Starts from previous day's hotel (if set with coordinates) -> day's spots -> day's hotel (if set with coordinates).
  * If a day has no spots yet, includes any geolocated meals & hotel so the map always reflects user edits!
  */
 export function getDayRouteWaypoints(
@@ -50,10 +50,14 @@ export function getDayRouteWaypoints(
 
   const waypoints: Array<{ lng: number; lat: number; name: string }> = [];
 
-  // Connect seamlessly from previous day's hotel or last spot to form a continuous island loop
+  // Connect seamlessly from previous day's hotel (next-day start point) or last spot
   if (dayIndex > 0) {
     const prevDay = days[dayIndex - 1];
-    if (prevDay.hotel.lng && prevDay.hotel.lat) {
+    if (
+      prevDay.hotel.name.trim() &&
+      typeof prevDay.hotel.lng === 'number' &&
+      typeof prevDay.hotel.lat === 'number'
+    ) {
       waypoints.push({ lng: prevDay.hotel.lng, lat: prevDay.hotel.lat, name: prevDay.hotel.name });
     } else if (prevDay.spots.length > 0) {
       const lastPrev = prevDay.spots[prevDay.spots.length - 1];
@@ -69,16 +73,16 @@ export function getDayRouteWaypoints(
   if (day.spots.length === 0) {
     const mealOrder = [day.meals.breakfast, day.meals.lunch, day.meals.dinner];
     for (const m of mealOrder) {
-      if (m.name.trim() && m.lng && m.lat) {
+      if (m.name.trim() && typeof m.lng === 'number' && typeof m.lat === 'number') {
         waypoints.push({ lng: m.lng, lat: m.lat, name: m.name });
       }
     }
   }
 
-  // End the day's driving leg at the evening hotel if it has valid coordinates
-  if (day.hotel.name.trim() && day.hotel.lng && day.hotel.lat) {
+  // Always end the day's driving leg at the evening hotel when set with valid coordinates
+  if (day.hotel.name.trim() && typeof day.hotel.lng === 'number' && typeof day.hotel.lat === 'number') {
     const last = waypoints[waypoints.length - 1];
-    if (!last || haversineDistanceKm(last.lng, last.lat, day.hotel.lng, day.hotel.lat) > 0.3) {
+    if (!last || haversineDistanceKm(last.lng, last.lat, day.hotel.lng, day.hotel.lat) > 0.01) {
       waypoints.push({ lng: day.hotel.lng, lat: day.hotel.lat, name: day.hotel.name });
     }
   }
@@ -131,6 +135,7 @@ export function extractMapMarkers(days: DayPlan[]): MapMarkerPoint[] {
     });
 
     if (day.hotel.name.trim() && typeof day.hotel.lng === 'number' && typeof day.hotel.lat === 'number') {
+      const nextDay = days[dayIndex + 1];
       markers.push({
         id: day.hotel.id,
         dayId: day.id,
@@ -143,6 +148,12 @@ export function extractMapMarkers(days: DayPlan[]): MapMarkerPoint[] {
         notes: day.hotel.notes || day.hotel.priceRange,
         lng: day.hotel.lng,
         lat: day.hotel.lat,
+        relatedDayIds: nextDay ? [day.id, nextDay.id] : [day.id],
+        hotelRoles: {
+          endOfDayIndex: dayIndex,
+          endDayId: day.id,
+          ...(nextDay ? { startOfDayIndex: dayIndex + 1, startDayId: nextDay.id } : {}),
+        },
       });
     }
   });

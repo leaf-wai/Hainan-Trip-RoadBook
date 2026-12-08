@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
   BedDouble,
   ChevronDown,
   ChevronUp,
   Clock,
   Crosshair,
+  Flag,
+  GripVertical,
   MapPin,
   Navigation,
   Plus,
@@ -41,15 +41,25 @@ export interface PendingSpotDraft {
   lat: string;
 }
 
+export interface DraggedSpotRef {
+  dayId: string;
+  spotId: string;
+}
+
 interface DayCardProps {
   day: DayPlan;
   dayIndex: number;
   startDate: string;
   isSelected: boolean;
   canDelete: boolean;
+  hasNextDay: boolean;
+  previousDayHotel?: HotelItem;
   metrics?: DayRouteMetrics;
   focusedMarkerId: string | null;
   activePickRequest: MapPickRequest | null;
+  draggedSpot: DraggedSpotRef | null;
+  onDragSpotStart: (ref: DraggedSpotRef | null) => void;
+  onReorderSpot: (fromDayId: string, fromSpotId: string, toDayId: string, toSpotId: string | null) => void;
   pickedSpotDraft: { dayId: string; name: string; city: string; address: string; lng: number; lat: number } | null;
   onConsumePickedSpotDraft: () => void;
   onSelectDay: (dayId: string) => void;
@@ -59,7 +69,6 @@ interface DayCardProps {
   onAddSpot: (dayId: string, spot: SpotItem) => void;
   onUpdateSpot: (dayId: string, spotId: string, patch: Partial<SpotItem>) => void;
   onDeleteSpot: (dayId: string, spotId: string) => void;
-  onMoveSpot: (dayId: string, spotId: string, direction: 'up' | 'down') => void;
   onUpdateMeal: (dayId: string, mealType: MealType, patch: Partial<MealItem>) => void;
   onClearMeal: (dayId: string, mealType: MealType) => void;
   onUpdateHotel: (dayId: string, patch: Partial<HotelItem>) => void;
@@ -114,9 +123,14 @@ export const DayCard: React.FC<DayCardProps> = ({
   startDate,
   isSelected,
   canDelete,
+  hasNextDay,
+  previousDayHotel,
   metrics,
   focusedMarkerId,
   activePickRequest,
+  draggedSpot,
+  onDragSpotStart,
+  onReorderSpot,
   pickedSpotDraft,
   onConsumePickedSpotDraft,
   onSelectDay,
@@ -126,7 +140,6 @@ export const DayCard: React.FC<DayCardProps> = ({
   onAddSpot,
   onUpdateSpot,
   onDeleteSpot,
-  onMoveSpot,
   onUpdateMeal,
   onClearMeal,
   onUpdateHotel,
@@ -138,6 +151,34 @@ export const DayCard: React.FC<DayCardProps> = ({
   const [spotDraft, setSpotDraft] = useState<PendingSpotDraft>(EMPTY_DRAFT);
   const [editingSpotId, setEditingSpotId] = useState<string | null>(null);
   const [formError, setFormError] = useState('');
+  const [dragOverSpotId, setDragOverSpotId] = useState<string | null>(null);
+  const [dragOverEmpty, setDragOverEmpty] = useState(false);
+
+  const hasStartHotel = Boolean(
+    previousDayHotel &&
+      previousDayHotel.name.trim() &&
+      typeof previousDayHotel.lng === 'number' &&
+      typeof previousDayHotel.lat === 'number',
+  );
+
+  const hasEndHotel = Boolean(
+    day.hotel.name.trim() &&
+      typeof day.hotel.lng === 'number' &&
+      typeof day.hotel.lat === 'number',
+  );
+
+  const extractDragPayload = (e: React.DragEvent): DraggedSpotRef | null => {
+    try {
+      const raw = e.dataTransfer.getData('application/x-hainan-spot');
+      if (raw) {
+        const parsed = JSON.parse(raw) as DraggedSpotRef;
+        if (parsed?.dayId && parsed?.spotId) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return draggedSpot;
+  };
 
   const dateText = addDaysToDateStr(startDate, dayIndex);
 
@@ -295,6 +336,9 @@ export const DayCard: React.FC<DayCardProps> = ({
                   style={{ backgroundColor: day.color }}
                 />
                 行程景点与途经点
+                <span className="ml-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                  拖动交换顺序
+                </span>
               </div>
               <button
                 type="button"
@@ -410,28 +454,129 @@ export const DayCard: React.FC<DayCardProps> = ({
               </form>
             )}
 
-            {/* Spot Timeline List */}
+            {/* Previous Day Hotel -> Today's Auto Starting Point */}
+            {hasStartHotel && previousDayHotel && (
+              <button
+                type="button"
+                onClick={() => onFocusMarker(previousDayHotel.id)}
+                className={`mb-2 flex w-full items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left text-xs transition ${
+                  focusedMarkerId === previousDayHotel.id
+                    ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-xs'
+                    : 'border-emerald-200/80 bg-emerald-50/55 text-emerald-900 hover:bg-emerald-50'
+                }`}
+                title="点击在地图上定位今日出发酒店"
+              >
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                  <Flag className="h-2.5 w-2.5" />
+                  出发点
+                </span>
+                <span className="truncate font-semibold">{previousDayHotel.name}</span>
+                <span className="ml-auto shrink-0 text-[10.5px] text-emerald-700/85">
+                  前晚酒店 · 自动衔接
+                </span>
+              </button>
+            )}
+
+            {/* Spot Timeline List (Draggable to reorder / swap) */}
             {day.spots.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 py-5 text-center text-xs text-slate-400">
-                当天暂无景点，点击上方「添加景点」从海南精选库或地图选点添加
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  setDragOverEmpty(true);
+                }}
+                onDragLeave={() => setDragOverEmpty(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverEmpty(false);
+                  const payload = extractDragPayload(e);
+                  if (payload) {
+                    onReorderSpot(payload.dayId, payload.spotId, day.id, null);
+                  }
+                  onDragSpotStart(null);
+                }}
+                className={`rounded-xl border border-dashed py-5 text-center text-xs transition ${
+                  dragOverEmpty
+                    ? 'border-[#0E6B74] bg-teal-50/70 text-[#0E6B74] font-semibold'
+                    : 'border-slate-200 bg-slate-50/70 text-slate-400'
+                }`}
+              >
+                {dragOverEmpty
+                  ? '松开鼠标即可将该景点移动到今天'
+                  : '当天暂无景点，点击上方「添加景点」或从其他天数拖动景点到此'}
               </div>
             ) : (
               <div className="space-y-2">
                 {day.spots.map((spot, spotIdx) => {
                   const isFocused = focusedMarkerId === spot.id;
                   const isEditing = editingSpotId === spot.id;
+                  const isDraggingSelf =
+                    draggedSpot?.dayId === day.id && draggedSpot?.spotId === spot.id;
+                  const isDragTarget = dragOverSpotId === spot.id && !isDraggingSelf;
 
                   return (
                     <div
                       key={spot.id}
+                      data-spot-id={spot.id}
+                      draggable={!isEditing}
+                      onDragStart={(e) => {
+                        if (isEditing) {
+                          e.preventDefault();
+                          return;
+                        }
+                        const payload: DraggedSpotRef = { dayId: day.id, spotId: spot.id };
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('application/x-hainan-spot', JSON.stringify(payload));
+                        e.dataTransfer.setData('text/plain', spot.name);
+                        onDragSpotStart(payload);
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dragOverSpotId !== spot.id) {
+                          setDragOverSpotId(spot.id);
+                        }
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setDragOverSpotId((prev) => (prev === spot.id ? null : prev));
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDragOverSpotId(null);
+                        const payload = extractDragPayload(e);
+                        if (payload && (payload.dayId !== day.id || payload.spotId !== spot.id)) {
+                          onReorderSpot(payload.dayId, payload.spotId, day.id, spot.id);
+                        }
+                        onDragSpotStart(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragOverSpotId(null);
+                        setDragOverEmpty(false);
+                        onDragSpotStart(null);
+                      }}
                       onClick={() => onFocusMarker(spot.id)}
-                      className={`group cursor-pointer rounded-xl border p-2.5 transition ${
-                        isFocused
-                          ? 'border-[#0E6B74] bg-teal-50/60 shadow-xs'
-                          : 'border-slate-200/80 bg-white hover:border-teal-300 hover:bg-[#FAFDFD]'
+                      className={`group rounded-xl border p-2.5 transition select-none ${
+                        isEditing ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
+                      } ${
+                        isDraggingSelf
+                          ? 'opacity-45 border-dashed border-[#0E6B74] bg-teal-50/40 scale-[0.99]'
+                          : isDragTarget
+                            ? 'border-[#0E6B74] bg-teal-50/85 ring-2 ring-[#0E6B74]/35 shadow-sm'
+                            : isFocused
+                              ? 'border-[#0E6B74] bg-teal-50/60 shadow-xs'
+                              : 'border-slate-200/80 bg-white hover:border-teal-300 hover:bg-[#FAFDFD]'
                       }`}
                     >
-                      <div className="flex items-start gap-2.5">
+                      <div className="flex items-start gap-2">
+                        <div
+                          className="mt-1 shrink-0 text-slate-300 group-hover:text-[#0E6B74] transition"
+                          title="按住拖动交换景点顺序"
+                        >
+                          <GripVertical className="h-4 w-4" />
+                        </div>
+
                         <div
                           className="mt-0.5 flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-bold text-white shadow-xs"
                           style={{ backgroundColor: day.color }}
@@ -529,24 +674,6 @@ export const DayCard: React.FC<DayCardProps> = ({
                         >
                           <button
                             type="button"
-                            disabled={spotIdx === 0}
-                            onClick={() => onMoveSpot(day.id, spot.id, 'up')}
-                            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-25"
-                            title="上移顺序"
-                          >
-                            <ArrowUp className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={spotIdx === day.spots.length - 1}
-                            onClick={() => onMoveSpot(day.id, spot.id, 'down')}
-                            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-25"
-                            title="下移顺序"
-                          >
-                            <ArrowDown className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
                             onClick={() => onDeleteSpot(day.id, spot.id)}
                             className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                             title="删除该景点"
@@ -559,6 +686,29 @@ export const DayCard: React.FC<DayCardProps> = ({
                   );
                 })}
               </div>
+            )}
+
+            {/* Today's Hotel -> Auto Endpoint (& Next Day Start Point) */}
+            {hasEndHotel && (
+              <button
+                type="button"
+                onClick={() => onFocusMarker(day.hotel.id)}
+                className={`mt-2 flex w-full items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left text-xs transition ${
+                  focusedMarkerId === day.hotel.id
+                    ? 'border-indigo-500 bg-indigo-50 text-indigo-950 shadow-xs'
+                    : 'border-indigo-200/80 bg-indigo-50/55 text-indigo-950 hover:bg-indigo-50'
+                }`}
+                title="点击在地图上定位当日终点酒店"
+              >
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                  <BedDouble className="h-2.5 w-2.5" />
+                  终点
+                </span>
+                <span className="truncate font-semibold">{day.hotel.name}</span>
+                <span className="ml-auto shrink-0 text-[10.5px] text-indigo-700/85">
+                  {hasNextDay ? `当日终点 · Day ${dayIndex + 2} 出发点` : '当日终点酒店'}
+                </span>
+              </button>
             )}
           </div>
 

@@ -76,11 +76,18 @@ function getCategoryLabel(cat: MapMarkerPoint['category']): string {
   }
 }
 
+function isMarkerActiveForDay(marker: MapMarkerPoint, selectedDayId: string | 'all'): boolean {
+  if (selectedDayId === 'all') return true;
+  if (marker.dayId === selectedDayId) return true;
+  return Boolean(marker.relatedDayIds?.includes(selectedDayId));
+}
+
 function buildMarkerHtml(
   marker: MapMarkerPoint,
   isFocused: boolean,
   isDimmed: boolean,
   showLabel: boolean,
+  selectedDayId: string | 'all',
 ): string {
   const opacity = isDimmed ? 'opacity:0.35;' : 'opacity:1;';
   const scale = isFocused ? 'transform:scale(1.18);z-index:999;' : '';
@@ -130,17 +137,45 @@ function buildMarkerHtml(
   }
 
   if (marker.category === 'hotel') {
+    const roles = marker.hotelRoles;
+    const isSelectedStart = Boolean(selectedDayId !== 'all' && roles?.startDayId === selectedDayId);
+    const isSelectedEnd = Boolean(selectedDayId !== 'all' && roles?.endDayId === selectedDayId);
+
+    let badgeText = '宿';
+    let badgeBg = '#312E81';
+    let badgeShadow = 'rgba(49,46,129,0.38)';
+    let titleTip = `住宿：${marker.name}`;
+
+    if (isSelectedStart && roles?.startOfDayIndex !== undefined) {
+      badgeText = `起 · D${roles.startOfDayIndex + 1}出发`;
+      badgeBg = '#059669';
+      badgeShadow = 'rgba(5,150,105,0.42)';
+      titleTip = `Day ${roles.startOfDayIndex + 1} 出发点（前晚住宿）：${marker.name}`;
+    } else if (isSelectedEnd && roles) {
+      badgeText = `终 · D${roles.endOfDayIndex + 1}住宿`;
+      badgeBg = '#4338CA';
+      badgeShadow = 'rgba(67,56,202,0.42)';
+      titleTip = `Day ${roles.endOfDayIndex + 1} 终点（当晚住宿）：${marker.name}`;
+    } else if (roles?.startOfDayIndex !== undefined) {
+      badgeText = '宿·终/起';
+      titleTip = `Day ${roles.endOfDayIndex + 1} 终点 / Day ${roles.startOfDayIndex + 1} 出发点：${marker.name}`;
+    } else if (roles) {
+      badgeText = '宿·终';
+      titleTip = `Day ${roles.endOfDayIndex + 1} 终点：${marker.name}`;
+    }
+
     const hotelLabelHtml =
       showLabel || isFocused
         ? `<div style="
-          margin-top:2px;
-          background:rgba(49,46,129,0.92);
+          margin-top:3px;
+          background:${isSelectedStart ? 'rgba(5,150,105,0.95)' : 'rgba(49,46,129,0.94)'};
           color:#fff;
-          padding:1px 5px;
-          border-radius:4px;
-          font-size:10px;
-          font-weight:500;
-          max-width:110px;
+          padding:2px 6px;
+          border-radius:5px;
+          font-size:10.5px;
+          font-weight:600;
+          box-shadow:0 2px 6px rgba(15,23,42,0.2);
+          max-width:136px;
           overflow:hidden;
           text-overflow:ellipsis;
           white-space:nowrap;
@@ -148,21 +183,22 @@ function buildMarkerHtml(
         : '';
 
     return `
-      <div class="roadbook-pin" title="住宿：${escapeHtml(marker.name)}" style="${opacity}${scale}display:flex;flex-direction:column;align-items:center;">
+      <div class="roadbook-pin" title="${escapeHtml(titleTip)}" style="${opacity}${scale}display:flex;flex-direction:column;align-items:center;pointer-events:auto;">
         <div style="
-          background:#312E81;
+          background:${badgeBg};
           color:#fff;
-          width:24px;
-          height:24px;
-          border-radius:7px;
+          height:25px;
+          padding:0 7px;
+          border-radius:8px;
           border:2px solid #fff;
-          box-shadow:0 3px 10px rgba(49,46,129,0.34);
+          box-shadow:0 3px 10px ${badgeShadow};
           display:flex;
           align-items:center;
           justify-content:center;
-          font-size:11px;
+          font-size:10.5px;
           font-weight:700;
-        ">宿</div>
+          white-space:nowrap;
+        ">${badgeText}</div>
         ${hotelLabelHtml}
       </div>
     `;
@@ -195,13 +231,30 @@ function buildMarkerHtml(
 function buildPopupHtml(marker: MapMarkerPoint): string {
   const catLabel = getCategoryLabel(marker.category);
   const amapNavUrl = `https://uri.amap.com/marker?position=${marker.lng},${marker.lat}&name=${encodeURIComponent(marker.name)}&src=hainan-roadbook&coordinate=gaode&callnative=1`;
+  const hotelRolesHtml =
+    marker.category === 'hotel' && marker.hotelRoles
+      ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px;">
+          <span style="background:#EEF2FF;color:#3730A3;border:1px solid #C7D2FE;font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:6px;">
+            🏁 Day ${marker.hotelRoles.endOfDayIndex + 1} 终点
+          </span>
+          ${
+            marker.hotelRoles.startOfDayIndex !== undefined
+              ? `<span style="background:#ECFDF5;color:#047857;border:1px solid #A7F3D0;font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:6px;">
+                  🚩 Day ${marker.hotelRoles.startOfDayIndex + 1} 出发点
+                </span>`
+              : ''
+          }
+        </div>`
+      : '';
+
   return `
-    <div style="min-width:210px;max-width:260px;font-family:'Noto Sans SC',system-ui,sans-serif;line-height:1.45;">
+    <div style="min-width:210px;max-width:268px;font-family:'Noto Sans SC',system-ui,sans-serif;line-height:1.45;">
       <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
         <span style="background:${marker.dayColor};color:#fff;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;">Day ${marker.dayIndex + 1}</span>
         <span style="background:#F1F5F9;color:#475569;font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;">${catLabel}</span>
         ${marker.city ? `<span style="color:#64748B;font-size:11px;">${escapeHtml(marker.city)}</span>` : ''}
       </div>
+      ${hotelRolesHtml}
       <div style="font-size:14px;font-weight:700;color:#0F172A;margin-bottom:3px;">${escapeHtml(marker.name)}</div>
       ${marker.timeSlot ? `<div style="font-size:11px;color:#0E6B74;font-weight:600;margin-bottom:2px;">⏰ ${escapeHtml(marker.timeSlot)}</div>` : ''}
       ${marker.address ? `<div style="font-size:12px;color:#64748B;margin-bottom:4px;">📍 ${escapeHtml(marker.address)}</div>` : ''}
@@ -607,22 +660,40 @@ export const MapPanel: React.FC<MapPanelProps> = ({
     // Draw markers
     const showLabels = selectedDayId !== 'all';
     visibleMarkers.forEach((m) => {
-      const isDimmed = selectedDayId !== 'all' && selectedDayId !== m.dayId;
+      const isActive = isMarkerActiveForDay(m, selectedDayId);
+      const isDimmed = !isActive;
       const isFocused = focusedMarkerId === m.id;
-      const html = buildMarkerHtml(m, isFocused, isDimmed, showLabels && !isDimmed);
+      const html = buildMarkerHtml(m, isFocused, isDimmed, showLabels && isActive, selectedDayId);
 
-      const hasTextLabel = (showLabels && !isDimmed) || isFocused;
+      const hasTextLabel = (showLabels && isActive) || isFocused;
+      const isWideHotel = m.category === 'hotel';
       const icon = L.divIcon({
         className: 'roadbook-custom-div-icon',
         html,
-        iconSize: m.category === 'attraction' && hasTextLabel ? [120, 48] : [36, 28],
-        iconAnchor: m.category === 'attraction' && hasTextLabel ? [60, 14] : [18, 14],
+        iconSize:
+          (m.category === 'attraction' || isWideHotel) && hasTextLabel
+            ? [140, 50]
+            : isWideHotel
+              ? [66, 26]
+              : [36, 28],
+        iconAnchor:
+          (m.category === 'attraction' || isWideHotel) && hasTextLabel
+            ? [70, 14]
+            : isWideHotel
+              ? [33, 13]
+              : [18, 14],
         popupAnchor: [0, -14],
       });
 
       const marker = L.marker([m.lat, m.lng], {
         icon,
-        zIndexOffset: isFocused ? 1000 : m.category === 'attraction' ? 200 : 100,
+        zIndexOffset: isFocused
+          ? 1000
+          : isWideHotel && isActive
+            ? 320
+            : m.category === 'attraction'
+              ? 200
+              : 100,
       }).addTo(group);
 
       marker.bindPopup(buildPopupHtml(m), { maxWidth: 280 });
@@ -655,18 +726,22 @@ export const MapPanel: React.FC<MapPanelProps> = ({
     // Draw markers immediately for instant feedback
     const showLabels = selectedDayId !== 'all';
     visibleMarkers.forEach((m) => {
-      const isDimmed = selectedDayId !== 'all' && selectedDayId !== m.dayId;
+      const isActive = isMarkerActiveForDay(m, selectedDayId);
+      const isDimmed = !isActive;
       const isFocused = focusedMarkerId === m.id;
-      const hasTextLabel = (showLabels && !isDimmed) || isFocused;
+      const hasTextLabel = (showLabels && isActive) || isFocused;
+      const isWideHotel = m.category === 'hotel';
 
       const marker = new AMap.Marker({
         position: [m.lng, m.lat],
-        content: buildMarkerHtml(m, isFocused, isDimmed, showLabels && !isDimmed),
+        content: buildMarkerHtml(m, isFocused, isDimmed, showLabels && isActive, selectedDayId),
         offset:
-          m.category === 'attraction' && hasTextLabel
-            ? new AMap.Pixel(-60, -14)
-            : new AMap.Pixel(-16, -14),
-        zIndex: isFocused ? 200 : m.category === 'attraction' ? 120 : 100,
+          (m.category === 'attraction' || isWideHotel) && hasTextLabel
+            ? new AMap.Pixel(-70, -14)
+            : isWideHotel
+              ? new AMap.Pixel(-33, -13)
+              : new AMap.Pixel(-16, -14),
+        zIndex: isFocused ? 200 : isWideHotel && isActive ? 160 : m.category === 'attraction' ? 120 : 100,
       });
 
       marker.on('click', () => {
@@ -774,9 +849,9 @@ export const MapPanel: React.FC<MapPanelProps> = ({
     }
   }, [focusedMarkerId, engineMode]);
 
-  // 8. Fit map view when switching selected day
+  // 8. Fit map view when switching selected day (includes previous day's hotel as today's start point!)
   const fitMapToBounds = (targetDayId: string | 'all') => {
-    const pts = allMarkers.filter((m) => targetDayId === 'all' || m.dayId === targetDayId);
+    const pts = allMarkers.filter((m) => isMarkerActiveForDay(m, targetDayId));
     if (pts.length === 0) {
       if (engineMode === 'preview' && leafletMapRef.current) {
         leafletMapRef.current.flyTo(HAINAN_CENTER_LATLNG, 9, { duration: 0.6 });

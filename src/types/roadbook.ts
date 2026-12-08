@@ -109,6 +109,13 @@ export interface MapMarkerPoint {
   timeSlot?: string;
   lng: number;
   lat: number;
+  relatedDayIds?: string[];
+  hotelRoles?: {
+    endOfDayIndex: number;
+    endDayId: string;
+    startOfDayIndex?: number;
+    startDayId?: string;
+  };
 }
 
 export interface MapPickRequest {

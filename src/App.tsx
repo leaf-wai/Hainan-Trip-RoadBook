@@ -40,7 +40,7 @@ import {
   saveRoadbookToServer,
 } from './services/apiClient';
 import { MapPanel } from './components/MapPanel';
-import { DayCard } from './components/DayCard';
+import { DayCard, DraggedSpotRef } from './components/DayCard';
 import { AmapConfigModal } from './components/AmapConfigModal';
 
 const LEGACY_STORAGE_KEYS = [
@@ -70,6 +70,7 @@ export function App() {
   const [routeMetrics, setRouteMetrics] = useState<Record<string, DayRouteMetrics>>({});
   const [configModalOpen, setConfigModalOpen] = useState(false);
   const [pickRequest, setPickRequest] = useState<MapPickRequest | null>(null);
+  const [draggedSpot, setDraggedSpot] = useState<DraggedSpotRef | null>(null);
   const [pickedSpotDraft, setPickedSpotDraft] = useState<{
     dayId: string;
     name: string;
@@ -287,20 +288,65 @@ export function App() {
     showToast(`已删除「${spotName}」，地图轨迹已重新绘制`, snapshot);
   };
 
-  const handleMoveSpot = (dayId: string, spotId: string, direction: 'up' | 'down') => {
-    setRoadbook((prev) => ({
-      ...prev,
-      days: prev.days.map((d) => {
-        if (d.id !== dayId) return d;
-        const idx = d.spots.findIndex((s) => s.id === spotId);
-        if (idx === -1) return d;
-        const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
-        if (swapIdx < 0 || swapIdx >= d.spots.length) return d;
-        const nextSpots = [...d.spots];
-        [nextSpots[idx], nextSpots[swapIdx]] = [nextSpots[swapIdx], nextSpots[idx]];
-        return { ...d, spots: nextSpots };
-      }),
-    }));
+  const handleReorderSpot = (
+    fromDayId: string,
+    fromSpotId: string,
+    toDayId: string,
+    toSpotId: string | null,
+  ) => {
+    if (fromDayId === toDayId && fromSpotId === toSpotId) return;
+
+    const currentFromDay = roadbook.days.find((d) => d.id === fromDayId);
+    const currentToDayIdx = roadbook.days.findIndex((d) => d.id === toDayId);
+    const movingSpotMeta = currentFromDay?.spots.find((s) => s.id === fromSpotId);
+
+    setRoadbook((prev) => {
+      const fromDay = prev.days.find((d) => d.id === fromDayId);
+      const toDayIdx = prev.days.findIndex((d) => d.id === toDayId);
+      if (!fromDay || toDayIdx === -1) return prev;
+
+      const movingSpot = fromDay.spots.find((s) => s.id === fromSpotId);
+      if (!movingSpot) return prev;
+
+      if (fromDayId === toDayId) {
+        const nextSpots = [...fromDay.spots];
+        const fromIdx = nextSpots.findIndex((s) => s.id === fromSpotId);
+        const toIdx = toSpotId ? nextSpots.findIndex((s) => s.id === toSpotId) : nextSpots.length - 1;
+        if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev;
+        const [removed] = nextSpots.splice(fromIdx, 1);
+        nextSpots.splice(toIdx, 0, removed);
+
+        return {
+          ...prev,
+          days: prev.days.map((d) => (d.id === fromDayId ? { ...d, spots: nextSpots } : d)),
+        };
+      }
+
+      // Cross-day drag move
+      return {
+        ...prev,
+        days: prev.days.map((d) => {
+          if (d.id === fromDayId) {
+            return { ...d, spots: d.spots.filter((s) => s.id !== fromSpotId) };
+          }
+          if (d.id === toDayId) {
+            const nextSpots = [...d.spots];
+            const toIdx = toSpotId ? nextSpots.findIndex((s) => s.id === toSpotId) : nextSpots.length;
+            nextSpots.splice(toIdx === -1 ? nextSpots.length : toIdx, 0, movingSpot);
+            return { ...d, spots: nextSpots };
+          }
+          return d;
+        }),
+      };
+    });
+
+    if (movingSpotMeta && currentToDayIdx !== -1) {
+      showToast(
+        fromDayId === toDayId
+          ? `已调整「${movingSpotMeta.name}」顺序，地图轨迹已实时更新`
+          : `已将「${movingSpotMeta.name}」移至 Day ${currentToDayIdx + 1}，地图轨迹已实时更新`,
+      );
+    }
   };
 
   // --- Meals & Hotel CRUD ---
@@ -787,9 +833,14 @@ export function App() {
                 startDate={roadbook.startDate}
                 isSelected={selectedDayId === day.id}
                 canDelete={roadbook.days.length > 1}
+                hasNextDay={idx < roadbook.days.length - 1}
+                previousDayHotel={idx > 0 ? roadbook.days[idx - 1].hotel : undefined}
                 metrics={routeMetrics[day.id]}
                 focusedMarkerId={focusedMarkerId}
                 activePickRequest={pickRequest}
+                draggedSpot={draggedSpot}
+                onDragSpotStart={setDraggedSpot}
+                onReorderSpot={handleReorderSpot}
                 pickedSpotDraft={pickedSpotDraft}
                 onConsumePickedSpotDraft={() => setPickedSpotDraft(null)}
                 onSelectDay={(id) =>
@@ -804,7 +855,6 @@ export function App() {
                 onAddSpot={handleAddSpot}
                 onUpdateSpot={handleUpdateSpot}
                 onDeleteSpot={handleDeleteSpot}
-                onMoveSpot={handleMoveSpot}
                 onUpdateMeal={handleUpdateMeal}
                 onClearMeal={handleClearMeal}
                 onUpdateHotel={handleUpdateHotel}
