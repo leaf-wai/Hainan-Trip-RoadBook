@@ -60,6 +60,9 @@ interface DayCardProps {
   draggedSpot: DraggedSpotRef | null;
   onDragSpotStart: (ref: DraggedSpotRef | null) => void;
   onReorderSpot: (fromDayId: string, fromSpotId: string, toDayId: string, toSpotId: string | null) => void;
+  draggedDayId: string | null;
+  onDragDayStart: (dayId: string | null) => void;
+  onReorderDay: (fromDayId: string, toDayId: string) => void;
   pickedSpotDraft: { dayId: string; name: string; city: string; address: string; lng: number; lat: number } | null;
   onConsumePickedSpotDraft: () => void;
   onSelectDay: (dayId: string) => void;
@@ -131,6 +134,9 @@ export const DayCard: React.FC<DayCardProps> = ({
   draggedSpot,
   onDragSpotStart,
   onReorderSpot,
+  draggedDayId,
+  onDragDayStart,
+  onReorderDay,
   pickedSpotDraft,
   onConsumePickedSpotDraft,
   onSelectDay,
@@ -153,6 +159,23 @@ export const DayCard: React.FC<DayCardProps> = ({
   const [formError, setFormError] = useState('');
   const [dragOverSpotId, setDragOverSpotId] = useState<string | null>(null);
   const [dragOverEmpty, setDragOverEmpty] = useState(false);
+  const [dragOverDay, setDragOverDay] = useState(false);
+
+  const isDraggingThisDay = draggedDayId === day.id;
+  const isDayDropTarget = dragOverDay && Boolean(draggedDayId) && draggedDayId !== day.id;
+
+  const isDayDragEvent = (e: React.DragEvent): boolean =>
+    Boolean(draggedDayId) || Array.from(e.dataTransfer.types).includes('application/x-hainan-day');
+
+  const extractDraggedDayId = (e: React.DragEvent): string | null => {
+    try {
+      const fromData = e.dataTransfer.getData('application/x-hainan-day');
+      if (fromData) return fromData;
+    } catch {
+      // ignore
+    }
+    return draggedDayId;
+  };
 
   const hasStartHotel = Boolean(
     previousDayHotel &&
@@ -248,24 +271,78 @@ export const DayCard: React.FC<DayCardProps> = ({
 
   return (
     <section
+      data-day-id={day.id}
+      onDragOver={(e) => {
+        if (!isDayDragEvent(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        if (draggedDayId !== day.id && !dragOverDay) {
+          setDragOverDay(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDragOverDay(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (!isDayDragEvent(e)) return;
+        e.preventDefault();
+        setDragOverDay(false);
+        const fromId = extractDraggedDayId(e);
+        if (fromId && fromId !== day.id) {
+          onReorderDay(fromId, day.id);
+        }
+        onDragDayStart(null);
+      }}
       className={`rounded-2xl border bg-white shadow-xs transition-all ${
-        isSelected
-          ? 'border-[#0E6B74]/60 ring-2 ring-[#0E6B74]/12 shadow-md'
-          : 'border-slate-200/85 hover:border-slate-300'
+        isDraggingThisDay
+          ? 'opacity-45 border-dashed border-[#E86A33] scale-[0.99]'
+          : isDayDropTarget
+            ? 'border-[#E86A33] ring-2 ring-[#E86A33]/35 shadow-lg'
+            : isSelected
+              ? 'border-[#0E6B74]/60 ring-2 ring-[#0E6B74]/12 shadow-md'
+              : 'border-slate-200/85 hover:border-slate-300'
       }`}
     >
+      {isDayDropTarget && (
+        <div className="rounded-t-2xl bg-orange-50 px-4 py-1.5 text-center text-[11px] font-semibold text-[#E86A33] border-b border-orange-200/80">
+          松开鼠标以交换至 Day {dayIndex + 1} 位置
+        </div>
+      )}
+
       {/* Day Header */}
-      <div className="flex items-start gap-3 p-4 pb-3">
-        <button
-          type="button"
-          onClick={() => onSelectDay(day.id)}
-          className="flex h-10 w-10 shrink-0 flex-col items-center justify-center rounded-xl text-white shadow-xs transition hover:scale-105"
-          style={{ backgroundColor: day.color }}
-          title="点击在地图上聚焦当天路线"
+      <div className="flex items-start gap-2.5 p-4 pb-3">
+        <div
+          data-day-drag-handle={day.id}
+          draggable
+          onDragStart={(e) => {
+            e.stopPropagation();
+            onDragSpotStart(null);
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('application/x-hainan-day', day.id);
+            e.dataTransfer.setData('text/plain', `Day ${dayIndex + 1}: ${day.title}`);
+            onDragDayStart(day.id);
+          }}
+          onDragEnd={() => {
+            setDragOverDay(false);
+            onDragDayStart(null);
+          }}
+          className="flex shrink-0 items-center gap-1 cursor-grab active:cursor-grabbing group/daydrag"
+          title="按住拖动整天行程交换顺序"
         >
-          <span className="text-[10px] font-medium leading-none opacity-85">DAY</span>
-          <span className="text-base font-bold leading-tight">{dayIndex + 1}</span>
-        </button>
+          <GripVertical className="h-4 w-4 text-slate-300 group-hover/daydrag:text-[#E86A33] transition" />
+          <button
+            type="button"
+            onClick={() => onSelectDay(day.id)}
+            className="flex h-10 w-10 shrink-0 flex-col items-center justify-center rounded-xl text-white shadow-xs transition hover:scale-105"
+            style={{ backgroundColor: day.color }}
+            title="点击聚焦当天路线 · 按住可拖动交换整天顺序"
+          >
+            <span className="text-[10px] font-medium leading-none opacity-85">DAY</span>
+            <span className="text-base font-bold leading-tight">{dayIndex + 1}</span>
+          </button>
+        </div>
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
@@ -524,6 +601,8 @@ export const DayCard: React.FC<DayCardProps> = ({
                           e.preventDefault();
                           return;
                         }
+                        e.stopPropagation();
+                        onDragDayStart(null);
                         const payload: DraggedSpotRef = { dayId: day.id, spotId: spot.id };
                         e.dataTransfer.effectAllowed = 'move';
                         e.dataTransfer.setData('application/x-hainan-spot', JSON.stringify(payload));
@@ -531,6 +610,7 @@ export const DayCard: React.FC<DayCardProps> = ({
                         onDragSpotStart(payload);
                       }}
                       onDragOver={(e) => {
+                        if (isDayDragEvent(e)) return;
                         e.preventDefault();
                         e.dataTransfer.dropEffect = 'move';
                         if (dragOverSpotId !== spot.id) {
@@ -543,7 +623,9 @@ export const DayCard: React.FC<DayCardProps> = ({
                         }
                       }}
                       onDrop={(e) => {
+                        if (isDayDragEvent(e)) return;
                         e.preventDefault();
+                        e.stopPropagation();
                         setDragOverSpotId(null);
                         const payload = extractDragPayload(e);
                         if (payload && (payload.dayId !== day.id || payload.spotId !== spot.id)) {

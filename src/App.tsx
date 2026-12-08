@@ -71,6 +71,8 @@ export function App() {
   const [configModalOpen, setConfigModalOpen] = useState(false);
   const [pickRequest, setPickRequest] = useState<MapPickRequest | null>(null);
   const [draggedSpot, setDraggedSpot] = useState<DraggedSpotRef | null>(null);
+  const [draggedDayId, setDraggedDayId] = useState<string | null>(null);
+  const [dragOverPillDayId, setDragOverPillDayId] = useState<string | null>(null);
   const [pickedSpotDraft, setPickedSpotDraft] = useState<{
     dayId: string;
     name: string;
@@ -244,6 +246,33 @@ export function App() {
       ...prev,
       days: prev.days.map((d) => (d.id === dayId ? { ...d, ...patch } : d)),
     }));
+  };
+
+  const handleReorderDay = (fromDayId: string, toDayId: string) => {
+    if (!fromDayId || !toDayId || fromDayId === toDayId) return;
+
+    const currentFromIdx = roadbook.days.findIndex((d) => d.id === fromDayId);
+    const currentToIdx = roadbook.days.findIndex((d) => d.id === toDayId);
+    if (currentFromIdx === -1 || currentToIdx === -1 || currentFromIdx === currentToIdx) return;
+
+    const snapshot = roadbook;
+    setRoadbook((prev) => {
+      const fromIdx = prev.days.findIndex((d) => d.id === fromDayId);
+      const toIdx = prev.days.findIndex((d) => d.id === toDayId);
+      if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev;
+      const nextDays = [...prev.days];
+      const [moved] = nextDays.splice(fromIdx, 1);
+      nextDays.splice(toIdx, 0, moved);
+      return {
+        ...prev,
+        days: nextDays,
+      };
+    });
+
+    showToast(
+      `已将原 Day ${currentFromIdx + 1} 调整至 Day ${currentToIdx + 1}，日期、酒店衔接与地图路线已实时更新`,
+      snapshot,
+    );
   };
 
   // --- Spot CRUD ---
@@ -791,21 +820,69 @@ export function App() {
               </button>
               {roadbook.days.map((d, idx) => {
                 const active = selectedDayId === d.id;
+                const isDraggingPill = draggedDayId === d.id;
+                const isPillDropTarget = dragOverPillDayId === d.id && draggedDayId !== d.id;
                 return (
                   <button
                     key={d.id}
                     type="button"
+                    data-day-pill-id={d.id}
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggedSpot(null);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('application/x-hainan-day', d.id);
+                      e.dataTransfer.setData('text/plain', `Day ${idx + 1}`);
+                      setDraggedDayId(d.id);
+                    }}
+                    onDragOver={(e) => {
+                      if (
+                        !draggedDayId &&
+                        !Array.from(e.dataTransfer.types).includes('application/x-hainan-day')
+                      ) {
+                        return;
+                      }
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverPillDayId !== d.id) {
+                        setDragOverPillDayId(d.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      setDragOverPillDayId((prev) => (prev === d.id ? null : prev));
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOverPillDayId(null);
+                      const fromId =
+                        e.dataTransfer.getData('application/x-hainan-day') || draggedDayId;
+                      if (fromId && fromId !== d.id) {
+                        handleReorderDay(fromId, d.id);
+                      }
+                      setDraggedDayId(null);
+                    }}
+                    onDragEnd={() => {
+                      setDragOverPillDayId(null);
+                      setDraggedDayId(null);
+                    }}
                     onClick={() => setSelectedDayId(active ? 'all' : d.id)}
-                    className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold transition border ${
-                      active
-                        ? 'border-transparent text-white shadow-xs'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    title="点击聚焦当天 · 按住可拖动交换整天顺序"
+                    className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold transition border cursor-grab active:cursor-grabbing ${
+                      isDraggingPill
+                        ? 'opacity-45 border-dashed border-[#E86A33]'
+                        : isPillDropTarget
+                          ? 'border-[#E86A33] ring-2 ring-[#E86A33]/40 bg-orange-50 text-[#E86A33] scale-105'
+                          : active
+                            ? 'border-transparent text-white shadow-xs'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                     }`}
-                    style={active ? { backgroundColor: d.color } : undefined}
+                    style={active && !isPillDropTarget ? { backgroundColor: d.color } : undefined}
                   >
                     <span
                       className="h-1.5 w-1.5 rounded-full"
-                      style={{ backgroundColor: active ? '#fff' : d.color }}
+                      style={{
+                        backgroundColor: active && !isPillDropTarget ? '#fff' : d.color,
+                      }}
                     />
                     D{idx + 1}
                   </button>
@@ -841,6 +918,9 @@ export function App() {
                 draggedSpot={draggedSpot}
                 onDragSpotStart={setDraggedSpot}
                 onReorderSpot={handleReorderSpot}
+                draggedDayId={draggedDayId}
+                onDragDayStart={setDraggedDayId}
+                onReorderDay={handleReorderDay}
                 pickedSpotDraft={pickedSpotDraft}
                 onConsumePickedSpotDraft={() => setPickedSpotDraft(null)}
                 onSelectDay={(id) =>
