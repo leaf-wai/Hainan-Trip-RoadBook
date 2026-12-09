@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowUpDown,
   BedDouble,
   ChevronDown,
   ChevronUp,
@@ -72,6 +73,7 @@ interface DayCardProps {
   onAddSpot: (dayId: string, spot: SpotItem) => void;
   onUpdateSpot: (dayId: string, spotId: string, patch: Partial<SpotItem>) => void;
   onDeleteSpot: (dayId: string, spotId: string) => void;
+  onReverseSpots: (dayId: string) => void;
   onUpdateMeal: (dayId: string, mealType: MealType, patch: Partial<MealItem>) => void;
   onClearMeal: (dayId: string, mealType: MealType) => void;
   onUpdateHotel: (dayId: string, patch: Partial<HotelItem>) => void;
@@ -146,6 +148,7 @@ export const DayCard: React.FC<DayCardProps> = ({
   onAddSpot,
   onUpdateSpot,
   onDeleteSpot,
+  onReverseSpots,
   onUpdateMeal,
   onClearMeal,
   onUpdateHotel,
@@ -417,17 +420,31 @@ export const DayCard: React.FC<DayCardProps> = ({
                   拖动交换顺序
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setAddingSpot((v) => !v);
-                  setFormError('');
-                }}
-                className="inline-flex items-center gap-1 rounded-lg bg-teal-50 px-2.5 py-1 text-xs font-semibold text-[#0E6B74] hover:bg-teal-100 transition"
-              >
-                {addingSpot ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
-                {addingSpot ? '收起' : '添加景点'}
-              </button>
+              <div className="flex items-center gap-1.5">
+                {day.spots.length >= 2 && (
+                  <button
+                    type="button"
+                    data-reverse-spots={day.id}
+                    onClick={() => onReverseSpots(day.id)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:border-[#0E6B74]/40 hover:bg-teal-50/70 hover:text-[#0E6B74] transition"
+                    title="将当天景点顺序一键首尾倒序并实时更新地图"
+                  >
+                    <ArrowUpDown className="h-3 w-3" />
+                    一键倒序
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddingSpot((v) => !v);
+                    setFormError('');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-teal-50 px-2.5 py-1 text-xs font-semibold text-[#0E6B74] hover:bg-teal-100 transition"
+                >
+                  {addingSpot ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+                  {addingSpot ? '收起' : '添加景点'}
+                </button>
+              </div>
             </div>
 
             {/* Inline Add Spot Panel */}

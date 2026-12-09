@@ -476,6 +476,25 @@ export function App() {
     showToast(`已删除「${spotName}」，地图轨迹已重新绘制`, snapshot);
   };
 
+  const handleReverseSpots = (dayId: string) => {
+    const targetIdx = roadbook.days.findIndex((d) => d.id === dayId);
+    if (targetIdx === -1) return;
+    const targetDay = roadbook.days[targetIdx];
+    if (targetDay.spots.length < 2) return;
+
+    const snapshot = workspace;
+    setRoadbook((prev) => ({
+      ...prev,
+      days: prev.days.map((d) =>
+        d.id === dayId ? { ...d, spots: [...d.spots].reverse() } : d,
+      ),
+    }));
+    showToast(
+      `已将 Day ${targetIdx + 1} 的 ${targetDay.spots.length} 个景点一键倒序，地图轨迹已实时更新`,
+      snapshot,
+    );
+  };
+
   const handleReorderSpot = (
     fromDayId: string,
     fromSpotId: string,
@@ -1227,6 +1246,7 @@ export function App() {
                 onAddSpot={handleAddSpot}
                 onUpdateSpot={handleUpdateSpot}
                 onDeleteSpot={handleDeleteSpot}
+                onReverseSpots={handleReverseSpots}
                 onUpdateMeal={handleUpdateMeal}
                 onClearMeal={handleClearMeal}
                 onUpdateHotel={handleUpdateHotel}
