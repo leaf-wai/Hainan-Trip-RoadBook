@@ -54,6 +54,7 @@ import { DayCard, DraggedSpotRef } from './components/DayCard';
 import { AmapConfigModal } from './components/AmapConfigModal';
 import { PlanSwitcherBar } from './components/PlanSwitcherBar';
 import { NewPlanTemplate, PlanManagerModal } from './components/PlanManagerModal';
+import { useFlipList } from './hooks/useFlipList';
 
 const LEGACY_STORAGE_KEYS = [
   'hainan_roadbook_data_v1',
@@ -85,7 +86,6 @@ export function App() {
   const [pickRequest, setPickRequest] = useState<MapPickRequest | null>(null);
   const [draggedSpot, setDraggedSpot] = useState<DraggedSpotRef | null>(null);
   const [draggedDayId, setDraggedDayId] = useState<string | null>(null);
-  const [dragOverPillDayId, setDragOverPillDayId] = useState<string | null>(null);
   const [pickedSpotDraft, setPickedSpotDraft] = useState<{
     dayId: string;
     name: string;
@@ -101,12 +101,24 @@ export function App() {
   const itineraryEndRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(true);
+  const dragSessionRef = useRef<{
+    kind: 'spot' | 'day';
+    snapshot: RoadbookWorkspace;
+    itemLabel: string;
+    moved: boolean;
+    lastSwapKey: string;
+    lastSwapAt: number;
+  } | null>(null);
 
   const activePlan = useMemo(
     () => workspace.plans.find((p) => p.id === workspace.activePlanId) || workspace.plans[0],
     [workspace],
   );
   const roadbook = activePlan.roadbook;
+
+  const dayIds = useMemo(() => roadbook.days.map((d) => d.id), [roadbook.days]);
+  const registerDayPillNode = useFlipList(dayIds, 'x', 190);
+  const registerDayCardNode = useFlipList(dayIds, 'y', 220);
 
   const setRoadbook = useCallback(
     (updater: RoadbookData | ((prev: RoadbookData) => RoadbookData)) => {
@@ -195,9 +207,10 @@ export function App() {
     };
   }, [showToast]);
 
-  // Persist multi-plan workspace changes to backend server (debounced)
+  // Persist multi-plan workspace changes to backend server (debounced, paused while actively dragging)
   useEffect(() => {
     if (!hydratedFromServer) return;
+    if (draggedSpot || draggedDayId) return;
     if (skipNextSaveRef.current) {
       skipNextSaveRef.current = false;
       return;
@@ -215,7 +228,7 @@ export function App() {
     }, 350);
 
     return () => window.clearTimeout(timer);
-  }, [workspace, hydratedFromServer]);
+  }, [workspace, hydratedFromServer, draggedSpot, draggedDayId]);
 
   // --- Multi-Plan CRUD ---
   const handleSelectPlan = (planId: string) => {
@@ -407,14 +420,60 @@ export function App() {
     }));
   };
 
-  const handleReorderDay = (fromDayId: string, toDayId: string) => {
+  const handleDragDayStart = (dayId: string | null) => {
+    if (dayId) {
+      const idx = roadbook.days.findIndex((d) => d.id === dayId);
+      dragSessionRef.current = {
+        kind: 'day',
+        snapshot: workspace,
+        itemLabel: idx >= 0 ? `Day ${idx + 1}` : '行程',
+        moved: false,
+        lastSwapKey: '',
+        lastSwapAt: 0,
+      };
+      setDraggedSpot(null);
+      setDraggedDayId(dayId);
+    } else {
+      const session = dragSessionRef.current;
+      dragSessionRef.current = null;
+      setDraggedDayId(null);
+      if (session?.kind === 'day' && session.moved) {
+        showToast(
+          '已实时调整整天行程顺序，日期、酒店衔接与地图路线已同步更新',
+          session.snapshot,
+        );
+      }
+    }
+  };
+
+  const handleReorderDay = (fromDayId: string, toDayId: string, live = false) => {
     if (!fromDayId || !toDayId || fromDayId === toDayId) return;
+
+    const now = Date.now();
+    const session = dragSessionRef.current;
+    if (!live && session?.kind === 'day' && session.moved) {
+      // Already moved in real time during dragOver; avoid double-swapping on drop
+      return;
+    }
+    if (live && session?.kind === 'day') {
+      const swapKey = `${fromDayId}->${toDayId}`;
+      const reverseKey = `${toDayId}->${fromDayId}`;
+      if (
+        (session.lastSwapKey === swapKey || session.lastSwapKey === reverseKey) &&
+        now - session.lastSwapAt < 140
+      ) {
+        return;
+      }
+      session.lastSwapKey = swapKey;
+      session.lastSwapAt = now;
+      session.moved = true;
+    }
 
     const currentFromIdx = roadbook.days.findIndex((d) => d.id === fromDayId);
     const currentToIdx = roadbook.days.findIndex((d) => d.id === toDayId);
     if (currentFromIdx === -1 || currentToIdx === -1 || currentFromIdx === currentToIdx) return;
 
-    const snapshot = workspace;
+    const snapshot = session?.kind === 'day' ? session.snapshot : workspace;
     setRoadbook((prev) => {
       const fromIdx = prev.days.findIndex((d) => d.id === fromDayId);
       const toIdx = prev.days.findIndex((d) => d.id === toDayId);
@@ -428,10 +487,15 @@ export function App() {
       };
     });
 
-    showToast(
-      `已将原 Day ${currentFromIdx + 1} 调整至 Day ${currentToIdx + 1}，日期、酒店衔接与地图路线已实时更新`,
-      snapshot,
-    );
+    if (!live) {
+      if (session?.kind === 'day') {
+        session.moved = false; // Toast emitted immediately below
+      }
+      showToast(
+        `已将原 Day ${currentFromIdx + 1} 调整至 Day ${currentToIdx + 1}，日期、酒店衔接与地图路线已实时更新`,
+        snapshot,
+      );
+    }
   };
 
   // --- Spot CRUD ---
@@ -495,28 +559,82 @@ export function App() {
     );
   };
 
+  const handleDragSpotStart = (ref: DraggedSpotRef | null) => {
+    if (ref) {
+      const spotName =
+        roadbook.days
+          .find((d) => d.id === ref.dayId)
+          ?.spots.find((s) => s.id === ref.spotId)?.name || '景点';
+      dragSessionRef.current = {
+        kind: 'spot',
+        snapshot: workspace,
+        itemLabel: spotName,
+        moved: false,
+        lastSwapKey: '',
+        lastSwapAt: 0,
+      };
+      setDraggedDayId(null);
+      setDraggedSpot(ref);
+    } else {
+      const session = dragSessionRef.current;
+      dragSessionRef.current = null;
+      setDraggedSpot(null);
+      if (session?.kind === 'spot' && session.moved) {
+        showToast(`已调整「${session.itemLabel}」顺序，地图轨迹已实时更新`, session.snapshot);
+      }
+    }
+  };
+
   const handleReorderSpot = (
     fromDayId: string,
     fromSpotId: string,
     toDayId: string,
     toSpotId: string | null,
+    live = false,
   ) => {
-    if (fromDayId === toDayId && fromSpotId === toSpotId) return;
+    if (!fromSpotId || (toSpotId && fromSpotId === toSpotId)) return;
 
-    const currentFromDay = roadbook.days.find((d) => d.id === fromDayId);
+    const now = Date.now();
+    const session = dragSessionRef.current;
+    if (!live && session?.kind === 'spot' && session.moved) {
+      // Already moved in real time during dragOver; avoid double-swapping on drop
+      return;
+    }
+    if (live && session?.kind === 'spot') {
+      const swapKey = `${fromSpotId}->${toDayId}:${toSpotId || 'end'}`;
+      const reverseKey = `${toSpotId || 'end'}->${toDayId}:${fromSpotId}`;
+      if (
+        (session.lastSwapKey === swapKey || session.lastSwapKey === reverseKey) &&
+        now - session.lastSwapAt < 120
+      ) {
+        return;
+      }
+      session.lastSwapKey = swapKey;
+      session.lastSwapAt = now;
+      session.moved = true;
+    }
+
+    // Locate the spot dynamically across all days (handles cross-day live moves cleanly)
+    const actualFromDay =
+      roadbook.days.find((d) => d.spots.some((s) => s.id === fromSpotId)) ||
+      roadbook.days.find((d) => d.id === fromDayId);
     const currentToDayIdx = roadbook.days.findIndex((d) => d.id === toDayId);
-    const movingSpotMeta = currentFromDay?.spots.find((s) => s.id === fromSpotId);
+    const movingSpotMeta = actualFromDay?.spots.find((s) => s.id === fromSpotId);
+    if (!actualFromDay || !movingSpotMeta || currentToDayIdx === -1) return;
+
+    const actualFromDayId = actualFromDay.id;
+    const snapshot = session?.kind === 'spot' ? session.snapshot : workspace;
 
     setRoadbook((prev) => {
-      const fromDay = prev.days.find((d) => d.id === fromDayId);
-      const toDayIdx = prev.days.findIndex((d) => d.id === toDayId);
-      if (!fromDay || toDayIdx === -1) return prev;
+      const srcDay = prev.days.find((d) => d.spots.some((s) => s.id === fromSpotId));
+      const dstDayIdx = prev.days.findIndex((d) => d.id === toDayId);
+      if (!srcDay || dstDayIdx === -1) return prev;
 
-      const movingSpot = fromDay.spots.find((s) => s.id === fromSpotId);
+      const movingSpot = srcDay.spots.find((s) => s.id === fromSpotId);
       if (!movingSpot) return prev;
 
-      if (fromDayId === toDayId) {
-        const nextSpots = [...fromDay.spots];
+      if (srcDay.id === toDayId) {
+        const nextSpots = [...srcDay.spots];
         const fromIdx = nextSpots.findIndex((s) => s.id === fromSpotId);
         const toIdx = toSpotId ? nextSpots.findIndex((s) => s.id === toSpotId) : nextSpots.length - 1;
         if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev;
@@ -525,15 +643,15 @@ export function App() {
 
         return {
           ...prev,
-          days: prev.days.map((d) => (d.id === fromDayId ? { ...d, spots: nextSpots } : d)),
+          days: prev.days.map((d) => (d.id === srcDay.id ? { ...d, spots: nextSpots } : d)),
         };
       }
 
-      // Cross-day drag move
+      // Cross-day live move
       return {
         ...prev,
         days: prev.days.map((d) => {
-          if (d.id === fromDayId) {
+          if (d.id === srcDay.id) {
             return { ...d, spots: d.spots.filter((s) => s.id !== fromSpotId) };
           }
           if (d.id === toDayId) {
@@ -547,11 +665,19 @@ export function App() {
       };
     });
 
-    if (movingSpotMeta && currentToDayIdx !== -1) {
+    if (actualFromDayId !== toDayId) {
+      setDraggedSpot({ dayId: toDayId, spotId: fromSpotId });
+    }
+
+    if (!live) {
+      if (session?.kind === 'spot') {
+        session.moved = false; // Toast emitted immediately below
+      }
       showToast(
-        fromDayId === toDayId
+        actualFromDayId === toDayId
           ? `已调整「${movingSpotMeta.name}」顺序，地图轨迹已实时更新`
           : `已将「${movingSpotMeta.name}」移至 Day ${currentToDayIdx + 1}，地图轨迹已实时更新`,
+        snapshot,
       );
     }
   };
@@ -1132,19 +1258,18 @@ export function App() {
               {roadbook.days.map((d, idx) => {
                 const active = selectedDayId === d.id;
                 const isDraggingPill = draggedDayId === d.id;
-                const isPillDropTarget = dragOverPillDayId === d.id && draggedDayId !== d.id;
                 return (
                   <button
                     key={d.id}
+                    ref={registerDayPillNode(d.id)}
                     type="button"
                     data-day-pill-id={d.id}
                     draggable
                     onDragStart={(e) => {
-                      setDraggedSpot(null);
                       e.dataTransfer.effectAllowed = 'move';
                       e.dataTransfer.setData('application/x-hainan-day', d.id);
                       e.dataTransfer.setData('text/plain', `Day ${idx + 1}`);
-                      setDraggedDayId(d.id);
+                      handleDragDayStart(d.id);
                     }}
                     onDragOver={(e) => {
                       if (
@@ -1155,44 +1280,46 @@ export function App() {
                       }
                       e.preventDefault();
                       e.dataTransfer.dropEffect = 'move';
-                      if (dragOverPillDayId !== d.id) {
-                        setDragOverPillDayId(d.id);
+
+                      if (draggedDayId && draggedDayId !== d.id) {
+                        const fromIdx = roadbook.days.findIndex((item) => item.id === draggedDayId);
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const midX = rect.left + rect.width * 0.5;
+                        const crossed =
+                          (fromIdx < idx && e.clientX >= midX - 4) ||
+                          (fromIdx > idx && e.clientX <= midX + 4);
+                        if (crossed) {
+                          handleReorderDay(draggedDayId, d.id, true);
+                        }
                       }
-                    }}
-                    onDragLeave={() => {
-                      setDragOverPillDayId((prev) => (prev === d.id ? null : prev));
                     }}
                     onDrop={(e) => {
                       e.preventDefault();
-                      setDragOverPillDayId(null);
                       const fromId =
                         e.dataTransfer.getData('application/x-hainan-day') || draggedDayId;
                       if (fromId && fromId !== d.id) {
-                        handleReorderDay(fromId, d.id);
+                        handleReorderDay(fromId, d.id, false);
                       }
-                      setDraggedDayId(null);
+                      handleDragDayStart(null);
                     }}
                     onDragEnd={() => {
-                      setDragOverPillDayId(null);
-                      setDraggedDayId(null);
+                      handleDragDayStart(null);
                     }}
                     onClick={() => setSelectedDayId(active ? 'all' : d.id)}
-                    title="点击聚焦当天 · 按住可拖动交换整天顺序"
-                    className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold transition border cursor-grab active:cursor-grabbing ${
+                    title="点击聚焦当天 · 按住可实时拖动交换整天顺序"
+                    className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold border cursor-grab active:cursor-grabbing ${
                       isDraggingPill
-                        ? 'opacity-45 border-dashed border-[#E86A33]'
-                        : isPillDropTarget
-                          ? 'border-[#E86A33] ring-2 ring-[#E86A33]/40 bg-orange-50 text-[#E86A33] scale-105'
-                          : active
-                            ? 'border-transparent text-white shadow-xs'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        ? 'opacity-70 border-dashed border-[#E86A33] bg-orange-50 text-[#E86A33] ring-2 ring-[#E86A33]/30'
+                        : active
+                          ? 'border-transparent text-white shadow-xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                     }`}
-                    style={active && !isPillDropTarget ? { backgroundColor: d.color } : undefined}
+                    style={active && !isDraggingPill ? { backgroundColor: d.color } : undefined}
                   >
                     <span
                       className="h-1.5 w-1.5 rounded-full"
                       style={{
-                        backgroundColor: active && !isPillDropTarget ? '#fff' : d.color,
+                        backgroundColor: active && !isDraggingPill ? '#fff' : d.color,
                       }}
                     />
                     D{idx + 1}
@@ -1214,45 +1341,49 @@ export function App() {
           {/* Scrollable Day Cards */}
           <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
             {roadbook.days.map((day, idx) => (
-              <DayCard
-                key={day.id}
-                day={day}
-                dayIndex={idx}
-                startDate={roadbook.startDate}
-                isSelected={selectedDayId === day.id}
-                canDelete={roadbook.days.length > 1}
-                hasNextDay={idx < roadbook.days.length - 1}
-                previousDayHotel={idx > 0 ? roadbook.days[idx - 1].hotel : undefined}
-                metrics={routeMetrics[day.id]}
-                focusedMarkerId={focusedMarkerId}
-                activePickRequest={pickRequest}
-                draggedSpot={draggedSpot}
-                onDragSpotStart={setDraggedSpot}
-                onReorderSpot={handleReorderSpot}
-                draggedDayId={draggedDayId}
-                onDragDayStart={setDraggedDayId}
-                onReorderDay={handleReorderDay}
-                pickedSpotDraft={pickedSpotDraft}
-                onConsumePickedSpotDraft={() => setPickedSpotDraft(null)}
-                onSelectDay={(id) =>
-                  setSelectedDayId((prev) => (prev === id ? 'all' : id))
-                }
-                onFocusMarker={(markerId) => {
-                  setFocusedMarkerId(markerId);
-                  setMobileTab('map');
-                }}
-                onUpdateDayMeta={handleUpdateDayMeta}
-                onDeleteDay={handleDeleteDay}
-                onAddSpot={handleAddSpot}
-                onUpdateSpot={handleUpdateSpot}
-                onDeleteSpot={handleDeleteSpot}
-                onReverseSpots={handleReverseSpots}
-                onUpdateMeal={handleUpdateMeal}
-                onClearMeal={handleClearMeal}
-                onUpdateHotel={handleUpdateHotel}
-                onClearHotel={handleClearHotel}
-                onStartMapPick={handleStartMapPick}
-              />
+              <div key={day.id} ref={registerDayCardNode(day.id)}>
+                <DayCard
+                  day={day}
+                  dayIndex={idx}
+                  startDate={roadbook.startDate}
+                  isSelected={selectedDayId === day.id}
+                  canDelete={roadbook.days.length > 1}
+                  hasNextDay={idx < roadbook.days.length - 1}
+                  previousDayHotel={idx > 0 ? roadbook.days[idx - 1].hotel : undefined}
+                  metrics={routeMetrics[day.id]}
+                  focusedMarkerId={focusedMarkerId}
+                  activePickRequest={pickRequest}
+                  draggedSpot={draggedSpot}
+                  onDragSpotStart={handleDragSpotStart}
+                  onReorderSpot={handleReorderSpot}
+                  draggedDayId={draggedDayId}
+                  draggedDayIndex={
+                    draggedDayId ? roadbook.days.findIndex((item) => item.id === draggedDayId) : -1
+                  }
+                  onDragDayStart={handleDragDayStart}
+                  onReorderDay={handleReorderDay}
+                  pickedSpotDraft={pickedSpotDraft}
+                  onConsumePickedSpotDraft={() => setPickedSpotDraft(null)}
+                  onSelectDay={(id) =>
+                    setSelectedDayId((prev) => (prev === id ? 'all' : id))
+                  }
+                  onFocusMarker={(markerId) => {
+                    setFocusedMarkerId(markerId);
+                    setMobileTab('map');
+                  }}
+                  onUpdateDayMeta={handleUpdateDayMeta}
+                  onDeleteDay={handleDeleteDay}
+                  onAddSpot={handleAddSpot}
+                  onUpdateSpot={handleUpdateSpot}
+                  onDeleteSpot={handleDeleteSpot}
+                  onReverseSpots={handleReverseSpots}
+                  onUpdateMeal={handleUpdateMeal}
+                  onClearMeal={handleClearMeal}
+                  onUpdateHotel={handleUpdateHotel}
+                  onClearHotel={handleClearHotel}
+                  onStartMapPick={handleStartMapPick}
+                />
+              </div>
             ))}
 
             {/* Bottom Add Day CTA */}

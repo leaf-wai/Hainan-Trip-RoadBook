@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpDown,
   BedDouble,
@@ -30,6 +30,7 @@ import {
 } from '../types/roadbook';
 import { addDaysToDateStr, formatDuration, generateId } from '../utils/geo';
 import { PlaceSearchInput } from './PlaceSearchInput';
+import { useFlipList } from '../hooks/useFlipList';
 
 export interface PendingSpotDraft {
   name: string;
@@ -60,10 +61,17 @@ interface DayCardProps {
   activePickRequest: MapPickRequest | null;
   draggedSpot: DraggedSpotRef | null;
   onDragSpotStart: (ref: DraggedSpotRef | null) => void;
-  onReorderSpot: (fromDayId: string, fromSpotId: string, toDayId: string, toSpotId: string | null) => void;
+  onReorderSpot: (
+    fromDayId: string,
+    fromSpotId: string,
+    toDayId: string,
+    toSpotId: string | null,
+    live?: boolean,
+  ) => void;
   draggedDayId: string | null;
+  draggedDayIndex: number;
   onDragDayStart: (dayId: string | null) => void;
-  onReorderDay: (fromDayId: string, toDayId: string) => void;
+  onReorderDay: (fromDayId: string, toDayId: string, live?: boolean) => void;
   pickedSpotDraft: { dayId: string; name: string; city: string; address: string; lng: number; lat: number } | null;
   onConsumePickedSpotDraft: () => void;
   onSelectDay: (dayId: string) => void;
@@ -137,6 +145,7 @@ export const DayCard: React.FC<DayCardProps> = ({
   onDragSpotStart,
   onReorderSpot,
   draggedDayId,
+  draggedDayIndex,
   onDragDayStart,
   onReorderDay,
   pickedSpotDraft,
@@ -160,12 +169,12 @@ export const DayCard: React.FC<DayCardProps> = ({
   const [spotDraft, setSpotDraft] = useState<PendingSpotDraft>(EMPTY_DRAFT);
   const [editingSpotId, setEditingSpotId] = useState<string | null>(null);
   const [formError, setFormError] = useState('');
-  const [dragOverSpotId, setDragOverSpotId] = useState<string | null>(null);
   const [dragOverEmpty, setDragOverEmpty] = useState(false);
-  const [dragOverDay, setDragOverDay] = useState(false);
+
+  const spotIds = useMemo(() => day.spots.map((s) => s.id), [day.spots]);
+  const registerSpotNode = useFlipList(spotIds, 'y', 200);
 
   const isDraggingThisDay = draggedDayId === day.id;
-  const isDayDropTarget = dragOverDay && Boolean(draggedDayId) && draggedDayId !== day.id;
 
   const isDayDragEvent = (e: React.DragEvent): boolean =>
     Boolean(draggedDayId) || Array.from(e.dataTransfer.types).includes('application/x-hainan-day');
@@ -279,41 +288,34 @@ export const DayCard: React.FC<DayCardProps> = ({
         if (!isDayDragEvent(e)) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
-        if (draggedDayId !== day.id && !dragOverDay) {
-          setDragOverDay(true);
-        }
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          setDragOverDay(false);
+        if (draggedDayId && draggedDayId !== day.id && draggedDayIndex !== -1) {
+          const rect = e.currentTarget.getBoundingClientRect();
+          const midY = rect.top + rect.height * 0.5;
+          const crossed =
+            (draggedDayIndex < dayIndex && e.clientY >= midY - 12) ||
+            (draggedDayIndex > dayIndex && e.clientY <= midY + 12);
+          if (crossed) {
+            onReorderDay(draggedDayId, day.id, true);
+          }
         }
       }}
       onDrop={(e) => {
         if (!isDayDragEvent(e)) return;
         e.preventDefault();
-        setDragOverDay(false);
         const fromId = extractDraggedDayId(e);
         if (fromId && fromId !== day.id) {
-          onReorderDay(fromId, day.id);
+          onReorderDay(fromId, day.id, false);
         }
         onDragDayStart(null);
       }}
-      className={`rounded-2xl border bg-white shadow-xs transition-all ${
+      className={`rounded-2xl border bg-white shadow-xs transition-colors ${
         isDraggingThisDay
-          ? 'opacity-45 border-dashed border-[#E86A33] scale-[0.99]'
-          : isDayDropTarget
-            ? 'border-[#E86A33] ring-2 ring-[#E86A33]/35 shadow-lg'
-            : isSelected
-              ? 'border-[#0E6B74]/60 ring-2 ring-[#0E6B74]/12 shadow-md'
-              : 'border-slate-200/85 hover:border-slate-300'
+          ? 'border-2 border-dashed border-[#E86A33] bg-orange-50/35 shadow-md ring-2 ring-[#E86A33]/20'
+          : isSelected
+            ? 'border-[#0E6B74]/60 ring-2 ring-[#0E6B74]/12 shadow-md'
+            : 'border-slate-200/85 hover:border-slate-300'
       }`}
     >
-      {isDayDropTarget && (
-        <div className="rounded-t-2xl bg-orange-50 px-4 py-1.5 text-center text-[11px] font-semibold text-[#E86A33] border-b border-orange-200/80">
-          松开鼠标以交换至 Day {dayIndex + 1} 位置
-        </div>
-      )}
-
       {/* Day Header */}
       <div className="flex items-start gap-2.5 p-4 pb-3">
         <div
@@ -321,18 +323,16 @@ export const DayCard: React.FC<DayCardProps> = ({
           draggable
           onDragStart={(e) => {
             e.stopPropagation();
-            onDragSpotStart(null);
             e.dataTransfer.effectAllowed = 'move';
             e.dataTransfer.setData('application/x-hainan-day', day.id);
             e.dataTransfer.setData('text/plain', `Day ${dayIndex + 1}: ${day.title}`);
             onDragDayStart(day.id);
           }}
           onDragEnd={() => {
-            setDragOverDay(false);
             onDragDayStart(null);
           }}
           className="flex shrink-0 items-center gap-1 cursor-grab active:cursor-grabbing group/daydrag"
-          title="按住拖动整天行程交换顺序"
+          title="按住实时拖动整天行程交换顺序"
         >
           <GripVertical className="h-4 w-4 text-slate-300 group-hover/daydrag:text-[#E86A33] transition" />
           <button
@@ -571,21 +571,27 @@ export const DayCard: React.FC<DayCardProps> = ({
               </button>
             )}
 
-            {/* Spot Timeline List (Draggable to reorder / swap) */}
+            {/* Spot Timeline List (Live real-time drag-and-drop reorder / swap) */}
             {day.spots.length === 0 ? (
               <div
                 onDragOver={(e) => {
+                  if (isDayDragEvent(e)) return;
                   e.preventDefault();
                   e.dataTransfer.dropEffect = 'move';
                   setDragOverEmpty(true);
+                  if (draggedSpot && draggedSpot.dayId !== day.id) {
+                    onReorderSpot(draggedSpot.dayId, draggedSpot.spotId, day.id, null, true);
+                    setDragOverEmpty(false);
+                  }
                 }}
                 onDragLeave={() => setDragOverEmpty(false)}
                 onDrop={(e) => {
+                  if (isDayDragEvent(e)) return;
                   e.preventDefault();
                   setDragOverEmpty(false);
                   const payload = extractDragPayload(e);
-                  if (payload) {
-                    onReorderSpot(payload.dayId, payload.spotId, day.id, null);
+                  if (payload && payload.dayId !== day.id) {
+                    onReorderSpot(payload.dayId, payload.spotId, day.id, null, false);
                   }
                   onDragSpotStart(null);
                 }}
@@ -604,13 +610,12 @@ export const DayCard: React.FC<DayCardProps> = ({
                 {day.spots.map((spot, spotIdx) => {
                   const isFocused = focusedMarkerId === spot.id;
                   const isEditing = editingSpotId === spot.id;
-                  const isDraggingSelf =
-                    draggedSpot?.dayId === day.id && draggedSpot?.spotId === spot.id;
-                  const isDragTarget = dragOverSpotId === spot.id && !isDraggingSelf;
+                  const isDraggingSelf = draggedSpot?.spotId === spot.id;
 
                   return (
                     <div
                       key={spot.id}
+                      ref={registerSpotNode(spot.id)}
                       data-spot-id={spot.id}
                       draggable={!isEditing}
                       onDragStart={(e) => {
@@ -619,7 +624,6 @@ export const DayCard: React.FC<DayCardProps> = ({
                           return;
                         }
                         e.stopPropagation();
-                        onDragDayStart(null);
                         const payload: DraggedSpotRef = { dayId: day.id, spotId: spot.id };
                         e.dataTransfer.effectAllowed = 'move';
                         e.dataTransfer.setData('application/x-hainan-spot', JSON.stringify(payload));
@@ -630,42 +634,48 @@ export const DayCard: React.FC<DayCardProps> = ({
                         if (isDayDragEvent(e)) return;
                         e.preventDefault();
                         e.dataTransfer.dropEffect = 'move';
-                        if (dragOverSpotId !== spot.id) {
-                          setDragOverSpotId(spot.id);
+                        if (!draggedSpot || draggedSpot.spotId === spot.id) return;
+
+                        const fromIdx = day.spots.findIndex((s) => s.id === draggedSpot.spotId);
+                        if (fromIdx === -1) {
+                          // Cross-day live move immediately on hover
+                          onReorderSpot(draggedSpot.dayId, draggedSpot.spotId, day.id, spot.id, true);
+                          return;
                         }
-                      }}
-                      onDragLeave={(e) => {
-                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                          setDragOverSpotId((prev) => (prev === spot.id ? null : prev));
+
+                        // Same-day live move with midpoint threshold to prevent height-mismatch jitter
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const midY = rect.top + rect.height * 0.5;
+                        const crossed =
+                          (fromIdx < spotIdx && e.clientY >= midY - 6) ||
+                          (fromIdx > spotIdx && e.clientY <= midY + 6);
+                        if (crossed) {
+                          onReorderSpot(draggedSpot.dayId, draggedSpot.spotId, day.id, spot.id, true);
                         }
                       }}
                       onDrop={(e) => {
                         if (isDayDragEvent(e)) return;
                         e.preventDefault();
                         e.stopPropagation();
-                        setDragOverSpotId(null);
                         const payload = extractDragPayload(e);
-                        if (payload && (payload.dayId !== day.id || payload.spotId !== spot.id)) {
-                          onReorderSpot(payload.dayId, payload.spotId, day.id, spot.id);
+                        if (payload && payload.spotId !== spot.id) {
+                          onReorderSpot(payload.dayId, payload.spotId, day.id, spot.id, false);
                         }
                         onDragSpotStart(null);
                       }}
                       onDragEnd={() => {
-                        setDragOverSpotId(null);
                         setDragOverEmpty(false);
                         onDragSpotStart(null);
                       }}
                       onClick={() => onFocusMarker(spot.id)}
-                      className={`group rounded-xl border p-2.5 transition select-none ${
+                      className={`group rounded-xl border p-2.5 select-none transition-colors ${
                         isEditing ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
                       } ${
                         isDraggingSelf
-                          ? 'opacity-45 border-dashed border-[#0E6B74] bg-teal-50/40 scale-[0.99]'
-                          : isDragTarget
-                            ? 'border-[#0E6B74] bg-teal-50/85 ring-2 ring-[#0E6B74]/35 shadow-sm'
-                            : isFocused
-                              ? 'border-[#0E6B74] bg-teal-50/60 shadow-xs'
-                              : 'border-slate-200/80 bg-white hover:border-teal-300 hover:bg-[#FAFDFD]'
+                          ? 'border-2 border-dashed border-[#0E6B74] bg-teal-50/75 shadow-sm ring-2 ring-[#0E6B74]/20'
+                          : isFocused
+                            ? 'border-[#0E6B74] bg-teal-50/60 shadow-xs'
+                            : 'border-slate-200/80 bg-white hover:border-teal-300 hover:bg-[#FAFDFD]'
                       }`}
                     >
                       <div className="flex items-start gap-2">
