@@ -17,7 +17,15 @@ import {
   ListChecks,
   Undo2,
 } from 'lucide-react';
-import { DAY_COLORS, createDefaultRoadbook } from './data/defaultItinerary';
+import {
+  DAY_COLORS,
+  cloneRoadbookWithFreshIds,
+  createBlankRoadbook,
+  createDefaultRoadbook,
+  createDefaultWorkspace,
+  createEastCoastRoadbook,
+  normalizeWorkspacePayload,
+} from './data/defaultItinerary';
 import {
   AmapConfigInput,
   AmapServerStatus,
@@ -28,6 +36,8 @@ import {
   MealItem,
   MealType,
   RoadbookData,
+  RoadbookWorkspace,
+  RoutePlan,
   SpotItem,
 } from './types/roadbook';
 import { formatDuration, generateId } from './utils/geo';
@@ -42,6 +52,8 @@ import {
 import { MapPanel } from './components/MapPanel';
 import { DayCard, DraggedSpotRef } from './components/DayCard';
 import { AmapConfigModal } from './components/AmapConfigModal';
+import { PlanSwitcherBar } from './components/PlanSwitcherBar';
+import { NewPlanTemplate, PlanManagerModal } from './components/PlanManagerModal';
 
 const LEGACY_STORAGE_KEYS = [
   'hainan_roadbook_data_v1',
@@ -57,11 +69,11 @@ const DEFAULT_AMAP_STATUS: AmapServerStatus = {
 
 interface ToastState {
   message: string;
-  undoSnapshot?: RoadbookData;
+  undoSnapshot?: RoadbookWorkspace;
 }
 
 export function App() {
-  const [roadbook, setRoadbook] = useState<RoadbookData>(createDefaultRoadbook);
+  const [workspace, setWorkspace] = useState<RoadbookWorkspace>(createDefaultWorkspace);
   const [amapStatus, setAmapStatus] = useState<AmapServerStatus>(DEFAULT_AMAP_STATUS);
   const [syncState, setSyncState] = useState<'loading' | 'saving' | 'saved' | 'error'>('loading');
   const [hydratedFromServer, setHydratedFromServer] = useState(false);
@@ -69,6 +81,7 @@ export function App() {
   const [focusedMarkerId, setFocusedMarkerId] = useState<string | null>(null);
   const [routeMetrics, setRouteMetrics] = useState<Record<string, DayRouteMetrics>>({});
   const [configModalOpen, setConfigModalOpen] = useState(false);
+  const [planModalOpen, setPlanModalOpen] = useState(false);
   const [pickRequest, setPickRequest] = useState<MapPickRequest | null>(null);
   const [draggedSpot, setDraggedSpot] = useState<DraggedSpotRef | null>(null);
   const [draggedDayId, setDraggedDayId] = useState<string | null>(null);
@@ -89,7 +102,34 @@ export function App() {
   const toastTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(true);
 
-  const showToast = useCallback((message: string, undoSnapshot?: RoadbookData) => {
+  const activePlan = useMemo(
+    () => workspace.plans.find((p) => p.id === workspace.activePlanId) || workspace.plans[0],
+    [workspace],
+  );
+  const roadbook = activePlan.roadbook;
+
+  const setRoadbook = useCallback(
+    (updater: RoadbookData | ((prev: RoadbookData) => RoadbookData)) => {
+      setWorkspace((prevWs) => {
+        const now = new Date().toISOString();
+        return {
+          ...prevWs,
+          plans: prevWs.plans.map((p) => {
+            if (p.id !== prevWs.activePlanId) return p;
+            const nextRb = typeof updater === 'function' ? updater(p.roadbook) : updater;
+            return {
+              ...p,
+              updatedAt: now,
+              roadbook: nextRb,
+            };
+          }),
+        };
+      });
+    },
+    [],
+  );
+
+  const showToast = useCallback((message: string, undoSnapshot?: RoadbookWorkspace) => {
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
     }
@@ -110,7 +150,7 @@ export function App() {
     }
   }, []);
 
-  // Hydrate itinerary & AMap server status on mount
+  // Hydrate multi-plan workspace & AMap server status on mount
   useEffect(() => {
     let active = true;
 
@@ -125,15 +165,16 @@ export function App() {
 
         setAmapStatus(amapRes);
 
-        if (rbRes.exists && rbRes.data) {
+        const normalized = rbRes.exists && rbRes.data ? normalizeWorkspacePayload(rbRes.data) : null;
+        if (normalized) {
           skipNextSaveRef.current = true;
-          setRoadbook(rbRes.data);
+          setWorkspace(normalized);
           setSyncState('saved');
         } else {
-          // Seed initial default itinerary onto the server
-          const initial = createDefaultRoadbook();
+          // Seed initial default multi-plan workspace onto the server
+          const initial = createDefaultWorkspace();
           skipNextSaveRef.current = true;
-          setRoadbook(initial);
+          setWorkspace(initial);
           await saveRoadbookToServer(initial);
           if (active) setSyncState('saved');
         }
@@ -154,7 +195,7 @@ export function App() {
     };
   }, [showToast]);
 
-  // Persist roadbook changes to backend server (debounced)
+  // Persist multi-plan workspace changes to backend server (debounced)
   useEffect(() => {
     if (!hydratedFromServer) return;
     if (skipNextSaveRef.current) {
@@ -165,16 +206,134 @@ export function App() {
     setSyncState('saving');
     const timer = window.setTimeout(async () => {
       try {
-        await saveRoadbookToServer(roadbook);
+        await saveRoadbookToServer(workspace);
         setSyncState('saved');
       } catch (err) {
-        console.error('Save roadbook failed:', err);
+        console.error('Save workspace failed:', err);
         setSyncState('error');
       }
     }, 350);
 
     return () => window.clearTimeout(timer);
-  }, [roadbook, hydratedFromServer]);
+  }, [workspace, hydratedFromServer]);
+
+  // --- Multi-Plan CRUD ---
+  const handleSelectPlan = (planId: string) => {
+    if (planId === workspace.activePlanId) return;
+    const target = workspace.plans.find((p) => p.id === planId);
+    if (!target) return;
+    setWorkspace((prev) => ({ ...prev, activePlanId: planId }));
+    setSelectedDayId('all');
+    setFocusedMarkerId(null);
+    setPickRequest(null);
+    setRouteMetrics({});
+    showToast(`已切换至「${target.name}」，地图轨迹已实时更新`);
+  };
+
+  const handleCreatePlan = (template: NewPlanTemplate, customName?: string) => {
+    const planIndex = workspace.plans.length + 1;
+    const now = new Date().toISOString();
+    let nextRb: RoadbookData;
+    let defaultName = `路线方案 ${planIndex}`;
+    let tag = '自定义';
+
+    if (template === 'duplicate-current') {
+      nextRb = cloneRoadbookWithFreshIds(roadbook);
+      defaultName = `${activePlan.name}（副本）`;
+      tag = activePlan.tag || '方案副本';
+    } else if (template === 'east-5d') {
+      nextRb = createEastCoastRoadbook(roadbook.startDate);
+      defaultName = '东线 5 日精华慢游';
+      tag = '东线慢游';
+    } else if (template === 'classic-7d') {
+      nextRb = cloneRoadbookWithFreshIds(createDefaultRoadbook());
+      nextRb.startDate = roadbook.startDate;
+      defaultName = '7 日环岛经典路线';
+      tag = '全岛环线';
+    } else {
+      defaultName = customName || `自定义方案 ${planIndex}`;
+      nextRb = createBlankRoadbook(defaultName, roadbook.startDate);
+      tag = '自由规划';
+    }
+
+    const finalName = customName || defaultName;
+    const newPlan: RoutePlan = {
+      id: generateId('plan'),
+      name: finalName,
+      tag,
+      updatedAt: now,
+      roadbook: {
+        ...nextRb,
+        title: customName ? customName : nextRb.title,
+      },
+    };
+
+    setWorkspace((prev) => ({
+      ...prev,
+      activePlanId: newPlan.id,
+      plans: [...prev.plans, newPlan],
+    }));
+    setSelectedDayId('all');
+    setFocusedMarkerId(null);
+    setPickRequest(null);
+    setRouteMetrics({});
+    setPlanModalOpen(false);
+    showToast(`已新建并切换至「${finalName}」`);
+  };
+
+  const handleDuplicatePlan = (planId: string) => {
+    const source = workspace.plans.find((p) => p.id === planId);
+    if (!source) return;
+    const copyName = `${source.name}（副本）`;
+    const newPlan: RoutePlan = {
+      id: generateId('plan'),
+      name: copyName,
+      tag: source.tag || '方案副本',
+      updatedAt: new Date().toISOString(),
+      roadbook: cloneRoadbookWithFreshIds(source.roadbook),
+    };
+    setWorkspace((prev) => ({
+      ...prev,
+      activePlanId: newPlan.id,
+      plans: [...prev.plans, newPlan],
+    }));
+    setSelectedDayId('all');
+    setFocusedMarkerId(null);
+    setRouteMetrics({});
+    showToast(`已复制生成「${copyName}」`);
+  };
+
+  const handleRenamePlan = (planId: string, newName: string) => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    setWorkspace((prev) => ({
+      ...prev,
+      plans: prev.plans.map((p) =>
+        p.id === planId ? { ...p, name: trimmed, updatedAt: new Date().toISOString() } : p,
+      ),
+    }));
+    showToast(`方案已重命名为「${trimmed}」`);
+  };
+
+  const handleDeletePlan = (planId: string) => {
+    if (workspace.plans.length <= 1) return;
+    const target = workspace.plans.find((p) => p.id === planId);
+    if (!target) return;
+    const snapshot = workspace;
+    const remaining = workspace.plans.filter((p) => p.id !== planId);
+    const nextActiveId =
+      workspace.activePlanId === planId ? remaining[0].id : workspace.activePlanId;
+
+    setWorkspace((prev) => ({
+      ...prev,
+      activePlanId: nextActiveId,
+      plans: remaining,
+    }));
+    setSelectedDayId('all');
+    setFocusedMarkerId(null);
+    setRouteMetrics({});
+    showToast(`已删除方案「${target.name}」`, snapshot);
+  };
 
   // Aggregate summary stats
   const summaryStats = useMemo(() => {
@@ -226,7 +385,7 @@ export function App() {
 
   const handleDeleteDay = (dayId: string) => {
     if (roadbook.days.length <= 1) return;
-    const snapshot = roadbook;
+    const snapshot = workspace;
     const targetIdx = roadbook.days.findIndex((d) => d.id === dayId);
     setRoadbook((prev) => ({
       ...prev,
@@ -255,7 +414,7 @@ export function App() {
     const currentToIdx = roadbook.days.findIndex((d) => d.id === toDayId);
     if (currentFromIdx === -1 || currentToIdx === -1 || currentFromIdx === currentToIdx) return;
 
-    const snapshot = roadbook;
+    const snapshot = workspace;
     setRoadbook((prev) => {
       const fromIdx = prev.days.findIndex((d) => d.id === fromDayId);
       const toIdx = prev.days.findIndex((d) => d.id === toDayId);
@@ -302,7 +461,7 @@ export function App() {
   };
 
   const handleDeleteSpot = (dayId: string, spotId: string) => {
-    const snapshot = roadbook;
+    const snapshot = workspace;
     const spotName =
       roadbook.days.find((d) => d.id === dayId)?.spots.find((s) => s.id === spotId)?.name || '景点';
     setRoadbook((prev) => ({
@@ -555,14 +714,14 @@ export function App() {
 
   // --- Export / Import / Reset ---
   const handleExportJson = () => {
-    const blob = new Blob([JSON.stringify(roadbook, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(workspace, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${roadbook.title || '海南逆时针环岛路书'}.json`;
+    a.download = `${activePlan.name || roadbook.title || '海南环岛多方案路书'}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast('路书 JSON 文件已导出');
+    showToast(`已导出全部 ${workspace.plans.length} 个路线方案 JSON`);
   };
 
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -571,14 +730,48 @@ export function App() {
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const parsed = JSON.parse(String(reader.result)) as RoadbookData;
-        if (parsed && Array.isArray(parsed.days) && parsed.days.length > 0) {
-          setRoadbook(parsed);
-          setSelectedDayId('all');
-          showToast(`成功导入路书：共 ${parsed.days.length} 天行程`);
-        } else {
-          showToast('文件格式不正确，请选择本应用导出的路书 JSON');
+        const raw = JSON.parse(String(reader.result)) as Record<string, unknown>;
+        const snapshot = workspace;
+
+        // Multi-plan workspace file
+        if (raw && Array.isArray(raw.plans) && raw.plans.length > 0) {
+          const normalized = normalizeWorkspacePayload(raw);
+          if (normalized) {
+            setWorkspace(normalized);
+            setSelectedDayId('all');
+            setFocusedMarkerId(null);
+            setRouteMetrics({});
+            showToast(`成功导入 ${normalized.plans.length} 个路线方案`, snapshot);
+            return;
+          }
         }
+
+        // Single-plan roadbook file -> import cleanly as a new plan without overwriting existing plans
+        if (raw && Array.isArray(raw.days) && raw.days.length > 0) {
+          const importedRb = cloneRoadbookWithFreshIds(raw as unknown as RoadbookData);
+          const importedPlan: RoutePlan = {
+            id: generateId('plan'),
+            name: importedRb.title?.trim() || `导入方案 ${workspace.plans.length + 1}`,
+            tag: '导入方案',
+            updatedAt: new Date().toISOString(),
+            roadbook: importedRb,
+          };
+          setWorkspace((prev) => ({
+            ...prev,
+            activePlanId: importedPlan.id,
+            plans: [...prev.plans, importedPlan],
+          }));
+          setSelectedDayId('all');
+          setFocusedMarkerId(null);
+          setRouteMetrics({});
+          showToast(
+            `已作为新方案导入「${importedPlan.name}」（共 ${importedRb.days.length} 天）`,
+            snapshot,
+          );
+          return;
+        }
+
+        showToast('文件格式不正确，请选择本应用导出的路书 JSON');
       } catch {
         showToast('解析 JSON 失败，请检查文件内容');
       }
@@ -588,7 +781,7 @@ export function App() {
   };
 
   const handleClearAll = () => {
-    const snapshot = roadbook;
+    const snapshot = workspace;
     const blankDay: DayPlan = {
       id: generateId('day'),
       title: '第 1 天 · 自定义环岛行程',
@@ -615,16 +808,16 @@ export function App() {
     setSelectedDayId('all');
     setFocusedMarkerId(null);
     setPickRequest(null);
-    showToast('已一键清空预置数据，现在可从空白 Day 1 自由规划', snapshot);
+    showToast(`已清空当前方案「${activePlan.name}」，可从空白 Day 1 自由规划`, snapshot);
   };
 
   const handleResetDefault = () => {
-    const snapshot = roadbook;
+    const snapshot = workspace;
     setRoadbook(createDefaultRoadbook());
     setSelectedDayId('all');
     setFocusedMarkerId(null);
     setPickRequest(null);
-    showToast('已恢复默认 7 天海南逆时针环岛经典路书', snapshot);
+    showToast(`已将当前方案恢复为默认 7 天海南环岛模板`, snapshot);
   };
 
   return (
@@ -646,7 +839,7 @@ export function App() {
               />
               <span className="hidden sm:inline-flex shrink-0 items-center gap-1 rounded-full bg-orange-50 px-2 py-0.5 text-[11px] font-semibold text-[#E86A33] border border-orange-200/70">
                 <Route className="h-3 w-3" />
-                逆时针环岛
+                环岛自驾
               </span>
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] text-slate-500">
@@ -760,7 +953,7 @@ export function App() {
             type="button"
             onClick={handleResetDefault}
             className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-teal-50 hover:text-[#0E6B74] hover:border-teal-200 transition"
-            title="恢复默认海南逆时针 7 日路书模板"
+            title="恢复默认海南 7 日环岛路书模板"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">默认模板</span>
@@ -804,6 +997,14 @@ export function App() {
             mobileTab === 'itinerary' ? 'flex' : 'hidden lg:flex'
           }`}
         >
+          {/* Multi-Route Plan Switcher Bar */}
+          <PlanSwitcherBar
+            plans={workspace.plans}
+            activePlanId={activePlan.id}
+            onSelectPlan={handleSelectPlan}
+            onOpenManager={() => setPlanModalOpen(true)}
+          />
+
           {/* Sticky Day Filter Strip inside Itinerary */}
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-[#FAF8F4]/95 px-3.5 py-2.5">
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
@@ -964,6 +1165,7 @@ export function App() {
           }`}
         >
           <MapPanel
+            activePlanId={activePlan.id}
             days={roadbook.days}
             selectedDayId={selectedDayId}
             onSelectDay={setSelectedDayId}
@@ -978,6 +1180,19 @@ export function App() {
           />
         </section>
       </main>
+
+      {/* Multi-Plan Manager & Comparison Modal */}
+      <PlanManagerModal
+        open={planModalOpen}
+        plans={workspace.plans}
+        activePlanId={activePlan.id}
+        onClose={() => setPlanModalOpen(false)}
+        onSelectPlan={handleSelectPlan}
+        onCreatePlan={handleCreatePlan}
+        onDuplicatePlan={handleDuplicatePlan}
+        onRenamePlan={handleRenamePlan}
+        onDeletePlan={handleDeletePlan}
+      />
 
       {/* AMap Key Configuration Modal (server-side storage, never shows secrets) */}
       <AmapConfigModal
@@ -1009,7 +1224,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setRoadbook(toast.undoSnapshot!);
+                  setWorkspace(toast.undoSnapshot!);
                   setToast(null);
                 }}
                 className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:bg-white/25 transition"

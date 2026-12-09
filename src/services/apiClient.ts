@@ -1,8 +1,8 @@
-import { AmapConfigInput, AmapServerStatus, RoadbookData } from '../types/roadbook';
+import { AmapConfigInput, AmapServerStatus, RoadbookData, RoadbookWorkspace } from '../types/roadbook';
 
 export async function fetchRoadbookFromServer(): Promise<{
   exists: boolean;
-  data: RoadbookData | null;
+  data: RoadbookWorkspace | RoadbookData | null;
 }> {
   const res = await fetch('/api/roadbook', { cache: 'no-store' });
   if (!res.ok) {
@@ -11,7 +11,7 @@ export async function fetchRoadbookFromServer(): Promise<{
   return res.json();
 }
 
-export async function saveRoadbookToServer(data: RoadbookData): Promise<{ savedAt: string }> {
+export async function saveRoadbookToServer(data: RoadbookWorkspace): Promise<{ savedAt: string }> {
   const res = await fetch('/api/roadbook', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },

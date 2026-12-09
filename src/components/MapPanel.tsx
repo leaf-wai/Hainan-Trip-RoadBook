@@ -34,6 +34,7 @@ import {
 import { loadAMapSDKFromServer, planAMapDrivingRoute, resetLoadedAMap } from '../services/amapService';
 
 interface MapPanelProps {
+  activePlanId: string;
   days: DayPlan[];
   selectedDayId: string | 'all';
   onSelectDay: (dayId: string | 'all') => void;
@@ -280,6 +281,7 @@ function escapeHtml(text: string): string {
 }
 
 export const MapPanel: React.FC<MapPanelProps> = ({
+  activePlanId,
   days,
   selectedDayId,
   onSelectDay,
@@ -425,7 +427,7 @@ export const MapPanel: React.FC<MapPanelProps> = ({
 
       const tileLayer = L.tileLayer(tileUrl, {
         subdomains: ['1', '2', '3', '4'],
-        attribution: '高德地图高清瓦片预览 · 海南逆时针环岛路书',
+        attribution: '高德地图高清瓦片预览 · 海南环岛自驾路书',
       }).addTo(map);
 
       leafletBaseTileRef.current = tileLayer;
@@ -630,7 +632,7 @@ export const MapPanel: React.FC<MapPanelProps> = ({
         lineCap: 'round',
       }).addTo(group);
 
-      // Add directional arrowheads on each segment midpoint to make counterclockwise flow unmistakable
+      // Add directional arrowheads on each segment midpoint to make route direction clear
       if (isSelected) {
         for (let i = 0; i < waypoints.length - 1; i++) {
           const a = waypoints[i];
@@ -876,7 +878,7 @@ export const MapPanel: React.FC<MapPanelProps> = ({
   useEffect(() => {
     fitMapToBounds(selectedDayId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDayId, engineMode]);
+  }, [selectedDayId, engineMode, activePlanId]);
 
   const toggleLayer = (key: keyof MapLayerVisibility) => {
     setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -1066,7 +1068,7 @@ export const MapPanel: React.FC<MapPanelProps> = ({
         <div className="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl bg-white/94 px-2.5 py-1.5 shadow-lg backdrop-blur-md border border-slate-200/80 no-scrollbar">
           <div className="flex items-center gap-1 pr-2 border-r border-slate-200 shrink-0">
             <Compass className="h-3.5 w-3.5 text-[#E86A33]" />
-            <span className="text-[11px] font-bold text-slate-800 whitespace-nowrap">逆时针环岛</span>
+            <span className="text-[11px] font-bold text-slate-800 whitespace-nowrap">行程路线</span>
           </div>
 
           <button
@@ -1108,10 +1110,23 @@ export const MapPanel: React.FC<MapPanelProps> = ({
         </div>
       </div>
 
-      {/* Subtle Counterclockwise Direction Watermark Badge */}
-      <div className="pointer-events-none absolute bottom-16 left-3.5 z-[400] hidden sm:flex items-center gap-1.5 rounded-lg bg-white/80 px-2.5 py-1 text-[11px] font-medium text-slate-600 backdrop-blur-xs border border-slate-200/60">
-        <Navigation className="h-3 w-3 text-[#0E6B74]" />
-        <span>海口 → 西线 → 三亚 → 东线 → 海口</span>
+      {/* Subtle Active Route Cities Badge */}
+      <div className="pointer-events-none absolute bottom-16 left-3.5 z-[400] hidden sm:flex items-center gap-1.5 rounded-lg bg-white/80 px-2.5 py-1 text-[11px] font-medium text-slate-600 backdrop-blur-xs border border-slate-200/60 max-w-[360px]">
+        <Navigation className="h-3 w-3 shrink-0 text-[#0E6B74]" />
+        <span className="truncate">
+          {(() => {
+            const cities: string[] = [];
+            for (const d of days) {
+              for (const s of d.spots) {
+                const c = s.city?.trim();
+                if (c && cities[cities.length - 1] !== c) {
+                  cities.push(c);
+                }
+              }
+            }
+            return cities.length > 0 ? cities.join(' → ') : '海南自驾行程轨迹';
+          })()}
+        </span>
       </div>
     </div>
   );

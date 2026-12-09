@@ -246,12 +246,27 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 2. Server-side Roadbook CRUD
+    // 2. Server-side Roadbook CRUD (supports both v2 multi-plan workspace and legacy v1 single plan)
     if (urlObj.pathname === '/api/roadbook') {
+      const isValidRoadbookPayload = (payload) => {
+        if (!payload || typeof payload !== 'object') return false;
+        if (Array.isArray(payload.plans) && payload.plans.length > 0) {
+          return payload.plans.every(
+            (p) =>
+              p &&
+              typeof p.id === 'string' &&
+              p.roadbook &&
+              Array.isArray(p.roadbook.days) &&
+              p.roadbook.days.length > 0,
+          );
+        }
+        return Array.isArray(payload.days) && payload.days.length > 0;
+      };
+
       if (method === 'GET') {
         const stored = readJsonSafe(ROADBOOK_FILE);
         sendJson(res, 200, {
-          exists: Boolean(stored && Array.isArray(stored.days) && stored.days.length > 0),
+          exists: isValidRoadbookPayload(stored),
           data: stored,
         });
         return;
@@ -260,7 +275,7 @@ const server = http.createServer(async (req, res) => {
       if (method === 'PUT') {
         const rawBuf = await readRequestBody(req);
         const parsed = JSON.parse(rawBuf.toString('utf-8'));
-        if (!parsed || !Array.isArray(parsed.days) || parsed.days.length === 0) {
+        if (!isValidRoadbookPayload(parsed)) {
           sendJson(res, 400, { error: '无效的路书数据结构' });
           return;
         }

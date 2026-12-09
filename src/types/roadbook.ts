@@ -63,6 +63,20 @@ export interface RoadbookData {
   days: DayPlan[];
 }
 
+export interface RoutePlan {
+  id: string;
+  name: string;
+  tag?: string;
+  updatedAt: string;
+  roadbook: RoadbookData;
+}
+
+export interface RoadbookWorkspace {
+  version: 2;
+  activePlanId: string;
+  plans: RoutePlan[];
+}
+
 export interface PoiSuggestion {
   id: string;
   name: string;

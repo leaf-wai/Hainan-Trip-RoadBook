@@ -1,4 +1,5 @@
-import { RoadbookData } from '../types/roadbook';
+import { RoadbookData, RoadbookWorkspace, RoutePlan } from '../types/roadbook';
+import { generateId } from '../utils/geo';
 
 export const DAY_COLORS = [
   '#0E7C7B', // Ocean Teal
@@ -15,7 +16,7 @@ export const DAY_COLORS = [
 
 export function createDefaultRoadbook(): RoadbookData {
   return {
-    title: '海南逆时针环岛自驾路书',
+    title: '海南环岛自驾路书',
     subtitle: '海口出发 → 西线日落海岸 → 三亚玻璃海 → 东线冲浪椰林 → 返回海口',
     startDate: '2026-12-12',
     days: [
@@ -594,7 +595,7 @@ export function createDefaultRoadbook(): RoadbookData {
         title: '文昌 → 铺前 → 海口 · 风车海岸圆满闭环',
         region: '文昌 · 海口',
         color: DAY_COLORS[6],
-        summary: '驶向海南最东北角木兰湾风车海岸，打卡亚洲第一灯塔，到铺前老街吃发源地糟粕醋，跨海文大桥返回海口完成逆时针大环岛！',
+        summary: '驶向海南最东北角木兰湾风车海岸，打卡亚洲第一灯塔，到铺前老街吃发源地糟粕醋，跨海文大桥返回海口完成大环岛！',
         spots: [
           {
             id: 'spot-7-1',
@@ -627,7 +628,7 @@ export function createDefaultRoadbook(): RoadbookData {
             lat: 20.0368,
             timeSlot: '15:30 - 17:30',
             tag: '环岛收官海岸',
-            notes: '跨过海文大桥回到海口，吹海风回顾 1000+ 公里逆时针旅程。',
+            notes: '跨过海文大桥回到海口，吹海风回顾 1000+ 公里环岛旅程。',
           },
         ],
         meals: {
@@ -675,4 +676,530 @@ export function createDefaultRoadbook(): RoadbookData {
       },
     ],
   };
+}
+
+export function createBlankRoadbook(
+  title = '海南自定义自驾路书',
+  startDate = '2026-12-12',
+): RoadbookData {
+  return {
+    title,
+    subtitle: '自由规划路线与每日行程',
+    startDate,
+    days: [
+      {
+        id: generateId('day'),
+        title: '第 1 天 · 自定义环岛行程',
+        region: '海南环岛',
+        color: DAY_COLORS[0],
+        summary: '',
+        spots: [],
+        meals: {
+          breakfast: { id: generateId('meal-b'), mealType: 'breakfast', name: '', notes: '' },
+          lunch: { id: generateId('meal-l'), mealType: 'lunch', name: '', notes: '' },
+          dinner: { id: generateId('meal-d'), mealType: 'dinner', name: '', notes: '' },
+        },
+        hotel: {
+          id: generateId('hotel'),
+          name: '',
+          priceRange: '',
+          notes: '',
+        },
+      },
+    ],
+  };
+}
+
+export function createEastCoastRoadbook(startDate = '2026-12-12'): RoadbookData {
+  return {
+    title: '海南东线 5 日精华慢游',
+    subtitle: '海口 → 文昌航天海岸 → 琼海博鳌 → 万宁冲浪海湾 → 陵水 → 三亚',
+    startDate,
+    days: [
+      {
+        id: generateId('day'),
+        title: '海口 → 文昌 · 风车海岸与航天灯塔',
+        region: '海口 · 文昌',
+        color: DAY_COLORS[0],
+        summary: '海口出发经海文大桥直抵铺前老街与木兰湾风车海岸，傍晚前往铜鼓岭石头公园。',
+        spots: [
+          {
+            id: generateId('spot'),
+            name: '海口骑楼老街',
+            city: '海口',
+            address: '海口市龙华区中山路',
+            lng: 110.3435,
+            lat: 20.0442,
+            timeSlot: '09:00 - 10:30',
+            tag: '南洋历史街区',
+            notes: '喝完老爸茶轻松出发东线。',
+          },
+          {
+            id: generateId('spot'),
+            name: '文昌木兰湾灯塔与风车海岸',
+            city: '文昌',
+            address: '文昌市铺前镇木兰湾',
+            lng: 110.6842,
+            lat: 20.1568,
+            timeSlot: '12:00 - 14:00',
+            tag: '风车海岸',
+            notes: '东线最北段绝美环岛旅游公路。',
+          },
+          {
+            id: generateId('spot'),
+            name: '文昌铜鼓岭 & 石头公园',
+            city: '文昌',
+            address: '文昌市龙楼镇铜鼓岭景区',
+            lng: 111.0285,
+            lat: 19.6542,
+            timeSlot: '15:30 - 17:45',
+            tag: '琼东第一峰',
+            notes: '远眺月亮湾与巨石海岸。',
+          },
+        ],
+        meals: {
+          breakfast: {
+            id: generateId('meal-b'),
+            mealType: 'breakfast',
+            name: '恒兴发茶店（老爸茶）',
+            city: '海口',
+            address: '海口市美兰区文明中路十三小对面',
+            lng: 110.3408,
+            lat: 20.0365,
+            notes: '斑斓包、红茶冰',
+          },
+          lunch: {
+            id: generateId('meal-l'),
+            mealType: 'lunch',
+            name: '铺前镇正宗林花糟粕醋',
+            city: '文昌',
+            address: '文昌市铺前镇胜利街',
+            lng: 110.5825,
+            lat: 20.0265,
+            notes: '正宗发源地糟粕醋',
+          },
+          dinner: {
+            id: generateId('meal-d'),
+            mealType: 'dinner',
+            name: '文昌龙楼镇文昌鸡老店',
+            city: '文昌',
+            address: '文昌市龙楼镇文铜路',
+            lng: 110.9718,
+            lat: 19.6558,
+            notes: '白切文昌鸡配鸡油饭',
+          },
+        },
+        hotel: {
+          id: generateId('hotel'),
+          name: '文昌鲁能希尔顿酒店',
+          city: '文昌',
+          address: '文昌市龙楼镇紫微路28号',
+          lng: 111.0112,
+          lat: 19.6698,
+          priceRange: '¥680 - 980/晚',
+          notes: '一线航天观景海滩',
+        },
+      },
+      {
+        id: generateId('day'),
+        title: '文昌 → 琼海 → 万宁 · 渔港咖啡与灯塔落日',
+        region: '琼海 · 万宁',
+        color: DAY_COLORS[1],
+        summary: '途径潭门千年渔港和博鳌海的故事，下午驶入万宁神州半岛打卡红白灯塔。',
+        spots: [
+          {
+            id: generateId('spot'),
+            name: '潭门千年渔港',
+            city: '琼海',
+            address: '琼海市潭门镇中心渔港',
+            lng: 110.6258,
+            lat: 19.2428,
+            timeSlot: '10:30 - 12:00',
+            tag: '南海渔港',
+            notes: '可参观中国（海南）南海博物馆。',
+          },
+          {
+            id: generateId('spot'),
+            name: '琼海博鳌海的故事',
+            city: '琼海',
+            address: '琼海市博鳌镇滨海酒吧公园',
+            lng: 110.5872,
+            lat: 19.1585,
+            timeSlot: '13:30 - 14:45',
+            tag: '滨海船木咖啡',
+            notes: '海风与复古船木景观。',
+          },
+          {
+            id: generateId('spot'),
+            name: '神州半岛灯塔',
+            city: '万宁',
+            address: '万宁市东澳镇神州半岛第一湾',
+            lng: 110.3515,
+            lat: 18.6788,
+            timeSlot: '16:45 - 18:15',
+            tag: '红白灯塔',
+            notes: '傍晚光线最柔和出片。',
+          },
+        ],
+        meals: {
+          breakfast: {
+            id: generateId('meal-b'),
+            mealType: 'breakfast',
+            name: '文昌抱罗粉老字号',
+            city: '文昌',
+            address: '文昌市文城镇文中路',
+            lng: 110.7525,
+            lat: 19.6122,
+            notes: '卤汁抱罗粉',
+          },
+          lunch: {
+            id: generateId('meal-l'),
+            mealType: 'lunch',
+            name: '琼海潭门海鲜码头',
+            city: '琼海',
+            address: '琼海市潭门镇富港街',
+            lng: 110.6215,
+            lat: 19.2412,
+            notes: '现捕深海海鲜',
+          },
+          dinner: {
+            id: generateId('meal-d'),
+            mealType: 'dinner',
+            name: '兴隆南洋风味餐厅',
+            city: '万宁',
+            address: '万宁市兴隆镇温泉大道',
+            lng: 110.1955,
+            lat: 18.7428,
+            notes: '东南亚娘惹菜与斑斓糕',
+          },
+        },
+        hotel: {
+          id: generateId('hotel'),
+          name: '石梅湾威斯汀度假酒店',
+          city: '万宁',
+          address: '万宁市石梅湾滨海路1号',
+          lng: 110.2896,
+          lat: 18.6685,
+          priceRange: '¥900 - 1350/晚',
+          notes: '步行可达凤凰九里书屋',
+        },
+      },
+      {
+        id: generateId('day'),
+        title: '万宁 → 陵水 · 书屋冲浪与呆呆岛粉蓝海',
+        region: '万宁 · 陵水',
+        color: DAY_COLORS[4],
+        summary: '慢逛石梅湾与日月湾椰林公路，午后打卡分界洲岛与陵水呆呆岛。',
+        spots: [
+          {
+            id: generateId('spot'),
+            name: '石梅湾凤凰九里书屋',
+            city: '万宁',
+            address: '万宁市礼纪镇石梅湾海滨',
+            lng: 110.2845,
+            lat: 18.6662,
+            timeSlot: '08:45 - 09:45',
+            tag: '海边书屋',
+            notes: '晨间海景咖啡与阅读。',
+          },
+          {
+            id: generateId('spot'),
+            name: '万宁日月湾最美沿海公路',
+            city: '万宁',
+            address: '万宁市礼纪镇日月湾旅游区',
+            lng: 110.2286,
+            lat: 18.6182,
+            timeSlot: '10:15 - 12:00',
+            tag: '冲浪圣地',
+            notes: '可预约 2 小时新手冲浪体验课。',
+          },
+          {
+            id: generateId('spot'),
+            name: '陵水呆呆岛',
+            city: '陵水',
+            address: '陵水黎族自治县新村镇南湾半岛',
+            lng: 110.0052,
+            lat: 18.4148,
+            timeSlot: '14:30 - 17:00',
+            tag: '原生态沙滩',
+            notes: '人少清静的海湾拍照胜地。',
+          },
+        ],
+        meals: {
+          breakfast: {
+            id: generateId('meal-b'),
+            mealType: 'breakfast',
+            name: '兴隆传统咖啡老爸茶',
+            city: '万宁',
+            address: '万宁市兴隆镇兴生中路',
+            lng: 110.1972,
+            lat: 18.7445,
+            notes: '炭烧咖啡配斑斓卷',
+          },
+          lunch: {
+            id: generateId('meal-l'),
+            mealType: 'lunch',
+            name: '陵水新村港疍家渔排',
+            city: '陵水',
+            address: '陵水县新村镇新村港码头',
+            lng: 109.9885,
+            lat: 18.4265,
+            notes: '海上渔排吃海鲜粥',
+          },
+          dinner: {
+            id: generateId('meal-d'),
+            mealType: 'dinner',
+            name: '后海村沙滩海鲜烧烤',
+            city: '三亚',
+            address: '三亚市海棠区滕海社区海边',
+            lng: 109.7480,
+            lat: 18.2878,
+            notes: '听海风吃炭烤海鲜',
+          },
+        },
+        hotel: {
+          id: generateId('hotel'),
+          name: '海棠湾仁恒皇冠假日度假酒店',
+          city: '三亚',
+          address: '三亚市海棠区海棠北路98号',
+          lng: 109.7426,
+          lat: 18.3624,
+          priceRange: '¥1100 - 1600/晚',
+          notes: '毗邻后海村与三亚国际免税城',
+        },
+      },
+      {
+        id: generateId('day'),
+        title: '三亚海湾公路与免税购物日',
+        region: '三亚（海棠湾 · 亚龙湾）',
+        color: DAY_COLORS[3],
+        summary: '上午打卡蜈支洲岛玻璃海，下午驰骋太阳湾最美盘山公路，晚上椰梦长廊赏落日。',
+        spots: [
+          {
+            id: generateId('spot'),
+            name: '蜈支洲岛旅游区码头',
+            city: '三亚',
+            address: '三亚市海棠区林旺镇后海村',
+            lng: 109.7575,
+            lat: 18.3182,
+            timeSlot: '09:00 - 13:00',
+            tag: '潜水玻璃海',
+            notes: '提前购往返船票。',
+          },
+          {
+            id: generateId('spot'),
+            name: '太阳湾盘山公路',
+            city: '三亚',
+            address: '三亚市吉阳区亚龙湾太阳湾路',
+            lng: 109.6224,
+            lat: 18.1886,
+            timeSlot: '15:00 - 16:30',
+            tag: '最美盘山海路',
+            notes: '4 公里无敌蒂芙尼蓝海岸。',
+          },
+          {
+            id: generateId('spot'),
+            name: '椰梦长廊日落观景台',
+            city: '三亚',
+            address: '三亚市天涯区三亚湾路',
+            lng: 109.4525,
+            lat: 18.2788,
+            timeSlot: '17:30 - 18:45',
+            tag: '椰林落日',
+            notes: '三亚湾绝美晚霞。',
+          },
+        ],
+        meals: {
+          breakfast: {
+            id: generateId('meal-b'),
+            mealType: 'breakfast',
+            name: '三亚港门粉老店',
+            city: '三亚',
+            address: '三亚市吉阳区商品街',
+            lng: 109.5128,
+            lat: 18.2548,
+            notes: '海鱼汤底港门粉',
+          },
+          lunch: {
+            id: generateId('meal-l'),
+            mealType: 'lunch',
+            name: '亚龙湾东榕美食广场糟粕醋',
+            city: '三亚',
+            address: '三亚市吉阳区亚龙湾龙海路',
+            lng: 109.6422,
+            lat: 18.2156,
+            notes: '糟粕醋海鲜火锅',
+          },
+          dinner: {
+            id: generateId('meal-d'),
+            mealType: 'dinner',
+            name: '萌哒哒椰子鸡（三亚湾店）',
+            city: '三亚',
+            address: '三亚市天涯区三亚湾路',
+            lng: 109.4926,
+            lat: 18.2584,
+            notes: '原味椰子鸡 + 腊味煲仔饭',
+          },
+        },
+        hotel: {
+          id: generateId('hotel'),
+          name: '三亚湾海居铂尔曼度假酒店',
+          city: '三亚',
+          address: '三亚市天涯区三亚湾路158号',
+          lng: 109.4426,
+          lat: 18.2852,
+          priceRange: '¥750 - 1100/晚',
+          notes: '离凤凰机场仅 15 分钟车程',
+        },
+      },
+      {
+        id: generateId('day'),
+        title: '三亚西段收官 · 天涯小镇与机场还车返程',
+        region: '三亚',
+        color: DAY_COLORS[2],
+        summary: '轻松打卡蓝白天涯小镇与南山海上观音，傍晚前往三亚凤凰机场还车返程。',
+        spots: [
+          {
+            id: generateId('spot'),
+            name: '天涯小镇（蓝白海滨渔村）',
+            city: '三亚',
+            address: '三亚市天涯区马岭社区',
+            lng: 109.3278,
+            lat: 18.2995,
+            timeSlot: '09:30 - 11:30',
+            tag: '蓝白渔村',
+            notes: '海边喝咖啡慢逛收尾。',
+          },
+          {
+            id: generateId('spot'),
+            name: '三亚凤凰国际机场',
+            city: '三亚',
+            address: '三亚市天涯区凤凰路',
+            lng: 109.4123,
+            lat: 18.3029,
+            timeSlot: '15:00 - 16:00',
+            tag: '机场还车',
+            notes: '满油还车，结束东线精华之旅！',
+          },
+        ],
+        meals: {
+          breakfast: {
+            id: generateId('meal-b'),
+            mealType: 'breakfast',
+            name: '酒店海景自助早餐',
+            city: '三亚',
+            address: '三亚湾海居铂尔曼度假酒店',
+            lng: 109.4426,
+            lat: 18.2852,
+            notes: '悠闲早餐后退房',
+          },
+          lunch: {
+            id: generateId('meal-l'),
+            mealType: 'lunch',
+            name: '三亚第一市场海鲜夜市',
+            city: '三亚',
+            address: '三亚市天涯区新建街',
+            lng: 109.5052,
+            lat: 18.2465,
+            notes: '返程前买点热带水果打包',
+          },
+          dinner: {
+            id: generateId('meal-d'),
+            mealType: 'dinner',
+            name: '',
+            notes: '',
+          },
+        },
+        hotel: {
+          id: generateId('hotel'),
+          name: '',
+          priceRange: '',
+          notes: '',
+        },
+      },
+    ],
+  };
+}
+
+export function cloneRoadbookWithFreshIds(rb: RoadbookData): RoadbookData {
+  return {
+    ...rb,
+    days: rb.days.map((d) => ({
+      ...d,
+      id: generateId('day'),
+      spots: d.spots.map((s) => ({ ...s, id: generateId('spot') })),
+      meals: {
+        breakfast: { ...d.meals.breakfast, id: generateId('meal-b') },
+        lunch: { ...d.meals.lunch, id: generateId('meal-l') },
+        dinner: { ...d.meals.dinner, id: generateId('meal-d') },
+      },
+      hotel: { ...d.hotel, id: generateId('hotel') },
+    })),
+  };
+}
+
+export function createDefaultWorkspace(): RoadbookWorkspace {
+  const now = new Date().toISOString();
+  const classicPlan: RoutePlan = {
+    id: 'plan-classic-loop',
+    name: '经典 7 日大环岛',
+    tag: '全岛环线',
+    updatedAt: now,
+    roadbook: createDefaultRoadbook(),
+  };
+
+  return {
+    version: 2,
+    activePlanId: classicPlan.id,
+    plans: [classicPlan],
+  };
+}
+
+export function normalizeWorkspacePayload(raw: unknown): RoadbookWorkspace | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+
+  // Already v2 multi-plan workspace
+  if (Array.isArray(obj.plans) && obj.plans.length > 0) {
+    const validPlans = obj.plans.filter(
+      (p): p is RoutePlan =>
+        Boolean(
+          p &&
+            typeof p === 'object' &&
+            typeof (p as RoutePlan).id === 'string' &&
+            (p as RoutePlan).roadbook &&
+            Array.isArray((p as RoutePlan).roadbook.days) &&
+            (p as RoutePlan).roadbook.days.length > 0,
+        ),
+    );
+    if (validPlans.length === 0) return null;
+    const activeId =
+      typeof obj.activePlanId === 'string' && validPlans.some((p) => p.id === obj.activePlanId)
+        ? obj.activePlanId
+        : validPlans[0].id;
+    return {
+      version: 2,
+      activePlanId: activeId,
+      plans: validPlans,
+    };
+  }
+
+  // Legacy v1 single RoadbookData -> automatically wrap as Plan 1 with zero data loss
+  if (Array.isArray(obj.days) && obj.days.length > 0) {
+    const rb = raw as RoadbookData;
+    const plan: RoutePlan = {
+      id: 'plan-classic-loop',
+      name: rb.title?.trim() || '默认环岛方案',
+      tag: '默认方案',
+      updatedAt: new Date().toISOString(),
+      roadbook: rb,
+    };
+    return {
+      version: 2,
+      activePlanId: plan.id,
+      plans: [plan],
+    };
+  }
+
+  return null;
 }

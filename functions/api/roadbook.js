@@ -3,6 +3,21 @@ import { ROADBOOK_KV_KEY, jsonResponse, readJsonBody } from '../../server/cf-uti
 const MISSING_KV_MSG =
   '尚未在 Cloudflare Pages 中绑定 KV 命名空间 ROADBOOK_KV（Settings → Bindings → Add → KV namespace）';
 
+function isValidRoadbookPayload(payload) {
+  if (!payload || typeof payload !== 'object') return false;
+  if (Array.isArray(payload.plans) && payload.plans.length > 0) {
+    return payload.plans.every(
+      (p) =>
+        p &&
+        typeof p.id === 'string' &&
+        p.roadbook &&
+        Array.isArray(p.roadbook.days) &&
+        p.roadbook.days.length > 0,
+    );
+  }
+  return Array.isArray(payload.days) && payload.days.length > 0;
+}
+
 export async function onRequestGet({ env }) {
   if (!env?.ROADBOOK_KV) {
     return jsonResponse({ error: MISSING_KV_MSG }, 503);
@@ -11,7 +26,7 @@ export async function onRequestGet({ env }) {
   try {
     const stored = await env.ROADBOOK_KV.get(ROADBOOK_KV_KEY, 'json');
     return jsonResponse({
-      exists: Boolean(stored && Array.isArray(stored.days) && stored.days.length > 0),
+      exists: isValidRoadbookPayload(stored),
       data: stored,
     });
   } catch (err) {
@@ -27,7 +42,7 @@ export async function onRequestPut({ request, env }) {
 
   try {
     const parsed = await readJsonBody(request);
-    if (!parsed || !Array.isArray(parsed.days) || parsed.days.length === 0) {
+    if (!isValidRoadbookPayload(parsed)) {
       return jsonResponse({ error: '无效的路书数据结构' }, 400);
     }
 
