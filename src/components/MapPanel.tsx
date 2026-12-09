@@ -16,6 +16,9 @@ import {
   CheckCircle2,
   X,
   Activity,
+  Plus,
+  Loader2,
+  Sparkles,
 } from 'lucide-react';
 import {
   AmapServerStatus,
@@ -24,14 +27,46 @@ import {
   MapLayerVisibility,
   MapMarkerPoint,
   MapPickRequest,
+  PlaceCategory,
 } from '../types/roadbook';
 import {
   estimateDrivingMinutes,
   estimateRoadDistanceKm,
   extractMapMarkers,
   getDayRouteWaypoints,
+  haversineDistanceKm,
 } from '../utils/geo';
-import { loadAMapSDKFromServer, planAMapDrivingRoute, resetLoadedAMap } from '../services/amapService';
+import {
+  loadAMapSDKFromServer,
+  planAMapDrivingRoute,
+  resetLoadedAMap,
+  reverseGeocodeHainan,
+} from '../services/amapService';
+
+export interface MapQuickAddPayload {
+  dayId: string;
+  targetType: PlaceCategory;
+  name: string;
+  city: string;
+  address: string;
+  notes: string;
+  lng: number;
+  lat: number;
+}
+
+interface QuickAddDraft {
+  lng: number;
+  lat: number;
+  name: string;
+  city: string;
+  address: string;
+  notes: string;
+  dayId: string;
+  targetType: PlaceCategory;
+  loading: boolean;
+  fromHotspot?: boolean;
+  matchedPoi?: boolean;
+}
 
 interface MapPanelProps {
   activePlanId: string;
@@ -45,6 +80,7 @@ interface MapPanelProps {
   pickRequest: MapPickRequest | null;
   onCancelPick: () => void;
   onMapPicked: (lng: number, lat: number) => void;
+  onQuickAddPlace: (payload: MapQuickAddPayload) => void;
   onMetricsUpdate: (metrics: Record<string, DayRouteMetrics>) => void;
 }
 
@@ -292,6 +328,7 @@ export const MapPanel: React.FC<MapPanelProps> = ({
   pickRequest,
   onCancelPick,
   onMapPicked,
+  onQuickAddPlace,
   onMetricsUpdate,
 }) => {
   const amapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -311,11 +348,14 @@ export const MapPanel: React.FC<MapPanelProps> = ({
   const amapRoadNetLayerRef = useRef<any>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const amapTrafficLayerRef = useRef<any>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const amapTempPinRef = useRef<any>(null);
 
   const leafletMapRef = useRef<L.Map | null>(null);
   const leafletLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const leafletBaseTileRef = useRef<L.TileLayer | null>(null);
   const leafletRoadNetTileRef = useRef<L.TileLayer | null>(null);
+  const leafletTempPinRef = useRef<L.Marker | null>(null);
   const leafletMarkerMapRef = useRef<Map<string, L.Marker>>(new Map());
 
   const [engineMode, setEngineMode] = useState<'preview' | 'amap'>('preview');
@@ -323,6 +363,7 @@ export const MapPanel: React.FC<MapPanelProps> = ({
   const [amapErrorMsg, setAmapErrorMsg] = useState<string>('');
   const [mapTheme, setMapTheme] = useState<MapTheme>('normal');
   const [showTraffic, setShowTraffic] = useState(false);
+  const [quickAdd, setQuickAdd] = useState<QuickAddDraft | null>(null);
   const [layers, setLayers] = useState<MapLayerVisibility>({
     spots: true,
     meals: true,
@@ -330,13 +371,115 @@ export const MapPanel: React.FC<MapPanelProps> = ({
     route: true,
   });
 
-  // Keep latest pick callback in ref so map click listener never stales
+  // Keep latest callbacks & state in refs so map click listeners never stale
   const pickRequestRef = useRef(pickRequest);
   const onMapPickedRef = useRef(onMapPicked);
+  const daysRef = useRef(days);
+  const selectedDayIdRef = useRef(selectedDayId);
+  const lastMarkerClickAtRef = useRef(0);
+  const lastHotspotClickAtRef = useRef(0);
+  const quickAddReqSeqRef = useRef(0);
+
   useEffect(() => {
     pickRequestRef.current = pickRequest;
     onMapPickedRef.current = onMapPicked;
-  }, [pickRequest, onMapPicked]);
+    daysRef.current = days;
+    selectedDayIdRef.current = selectedDayId;
+  }, [pickRequest, onMapPicked, days, selectedDayId]);
+
+  const suggestDayIdForPoint = (lng: number, lat: number): string => {
+    const currentDays = daysRef.current;
+    if (currentDays.length === 0) return '';
+    const sel = selectedDayIdRef.current;
+    if (sel !== 'all' && currentDays.some((d) => d.id === sel)) {
+      return sel;
+    }
+
+    let bestDayId = currentDays[0].id;
+    let minDist = Infinity;
+    for (const d of currentDays) {
+      for (const s of d.spots) {
+        const dist = haversineDistanceKm(lng, lat, s.lng, s.lat);
+        if (dist < minDist) {
+          minDist = dist;
+          bestDayId = d.id;
+        }
+      }
+      if (d.hotel.name.trim() && typeof d.hotel.lng === 'number' && typeof d.hotel.lat === 'number') {
+        const dist = haversineDistanceKm(lng, lat, d.hotel.lng, d.hotel.lat);
+        if (dist < minDist) {
+          minDist = dist;
+          bestDayId = d.id;
+        }
+      }
+    }
+    return bestDayId;
+  };
+
+  const openQuickAddAt = async (
+    lng: number,
+    lat: number,
+    preset?: { name?: string; fromHotspot?: boolean },
+  ) => {
+    const seq = ++quickAddReqSeqRef.current;
+    const defaultDayId = suggestDayIdForPoint(lng, lat);
+    const initialName = preset?.name?.trim() || '';
+
+    setQuickAdd({
+      lng,
+      lat,
+      name: initialName,
+      city: '',
+      address: `${lng.toFixed(4)}, ${lat.toFixed(4)}`,
+      notes: '',
+      dayId: defaultDayId,
+      targetType: 'attraction',
+      loading: true,
+      fromHotspot: preset?.fromHotspot,
+    });
+
+    const geo = await reverseGeocodeHainan(lng, lat);
+    if (quickAddReqSeqRef.current !== seq) return;
+
+    const autoType: PlaceCategory =
+      geo.suggestedCategory === 'hotel'
+        ? 'hotel'
+        : geo.suggestedCategory === 'food'
+          ? 'lunch'
+          : 'attraction';
+
+    setQuickAdd((prev) => {
+      if (!prev || prev.lng !== lng || prev.lat !== lat) return prev;
+      return {
+        ...prev,
+        name: prev.name.trim() ? prev.name : geo.name,
+        city: geo.city,
+        address: geo.address,
+        targetType: preset?.fromHotspot ? autoType : prev.targetType === 'attraction' ? autoType : prev.targetType,
+        loading: false,
+        matchedPoi: geo.matchedPoi,
+      };
+    });
+  };
+
+  const openQuickAddRef = useRef(openQuickAddAt);
+  useEffect(() => {
+    openQuickAddRef.current = openQuickAddAt;
+  });
+
+  // Dismiss quick-add popup on Escape key, plan switch, or explicit pick mode
+  useEffect(() => {
+    setQuickAdd(null);
+  }, [activePlanId, pickRequest]);
+
+  useEffect(() => {
+    if (!quickAdd) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQuickAdd(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [quickAdd]);
 
   const allMarkers = useMemo(() => extractMapMarkers(days), [days]);
 
@@ -440,12 +583,16 @@ export const MapPanel: React.FC<MapPanelProps> = ({
       leafletLayerGroupRef.current = L.layerGroup().addTo(map);
 
       map.on('click', (e: L.LeafletMouseEvent) => {
+        const lng = Number(e.latlng.lng.toFixed(6));
+        const lat = Number(e.latlng.lat.toFixed(6));
         if (pickRequestRef.current) {
-          onMapPickedRef.current(
-            Number(e.latlng.lng.toFixed(6)),
-            Number(e.latlng.lat.toFixed(6)),
-          );
+          onMapPickedRef.current(lng, lat);
+          return;
         }
+        if (Date.now() - lastMarkerClickAtRef.current < 220) {
+          return;
+        }
+        openQuickAddRef.current(lng, lat);
       });
 
       leafletMapRef.current = map;
@@ -488,6 +635,7 @@ export const MapPanel: React.FC<MapPanelProps> = ({
         center: HAINAN_CENTER,
         viewMode: '3D',
         pitch: 0,
+        isHotspot: true,
         showBuildingBlock: true,
         showLabel: true,
         features: ['bg', 'road', 'building', 'point'],
@@ -507,14 +655,37 @@ export const MapPanel: React.FC<MapPanelProps> = ({
         closeWhenClickMap: true,
       });
 
+      // Clicking a native AMap POI hotspot on the vector map opens quick-add with official POI name
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      map.on('hotspotclick', (e: any) => {
+        if (!e?.lnglat) return;
+        const lng = Number(e.lnglat.getLng().toFixed(6));
+        const lat = Number(e.lnglat.getLat().toFixed(6));
+        lastHotspotClickAtRef.current = Date.now();
+        if (pickRequestRef.current) {
+          onMapPickedRef.current(lng, lat);
+          return;
+        }
+        openQuickAddRef.current(lng, lat, { name: e.name, fromHotspot: true });
+      });
+
+      // Clicking any spot on the map opens quick-add prompt (or returns coordinates in pick mode)
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       map.on('click', (e: any) => {
-        if (pickRequestRef.current && e?.lnglat) {
-          onMapPickedRef.current(
-            Number(e.lnglat.getLng().toFixed(6)),
-            Number(e.lnglat.getLat().toFixed(6)),
-          );
+        if (!e?.lnglat) return;
+        const lng = Number(e.lnglat.getLng().toFixed(6));
+        const lat = Number(e.lnglat.getLat().toFixed(6));
+        if (pickRequestRef.current) {
+          onMapPickedRef.current(lng, lat);
+          return;
         }
+        if (
+          Date.now() - lastMarkerClickAtRef.current < 220 ||
+          Date.now() - lastHotspotClickAtRef.current < 220
+        ) {
+          return;
+        }
+        openQuickAddRef.current(lng, lat);
       });
 
       amapInstanceRef.current = map;
@@ -700,6 +871,8 @@ export const MapPanel: React.FC<MapPanelProps> = ({
 
       marker.bindPopup(buildPopupHtml(m), { maxWidth: 280 });
       marker.on('click', () => {
+        lastMarkerClickAtRef.current = Date.now();
+        setQuickAdd(null);
         onFocusMarker(m.id);
       });
 
@@ -747,6 +920,8 @@ export const MapPanel: React.FC<MapPanelProps> = ({
       });
 
       marker.on('click', () => {
+        lastMarkerClickAtRef.current = Date.now();
+        setQuickAdd(null);
         onFocusMarker(m.id);
         if (amapInfoWindowRef.current) {
           amapInfoWindowRef.current.setContent(buildPopupHtml(m));
@@ -824,6 +999,80 @@ export const MapPanel: React.FC<MapPanelProps> = ({
       cancelled = true;
     };
   }, [days, visibleMarkers, selectedDayId, focusedMarkerId, layers.route, engineMode, amapStatusInfo.useRealDriving]);
+
+  // 6b. Render temporary pulsing target pin while Quick-Add card is open
+  useEffect(() => {
+    // Cleanup previous temp pins
+    if (leafletTempPinRef.current && leafletMapRef.current) {
+      leafletMapRef.current.removeLayer(leafletTempPinRef.current);
+      leafletTempPinRef.current = null;
+    }
+    if (amapTempPinRef.current && amapInstanceRef.current) {
+      amapInstanceRef.current.remove(amapTempPinRef.current);
+      amapTempPinRef.current = null;
+    }
+
+    if (!quickAdd) return;
+
+    const pinHtml = `
+      <div style="display:flex;flex-direction:column;align-items:center;pointer-events:none;">
+        <div style="
+          width:26px;height:26px;border-radius:999px;
+          background:#E86A33;border:3px solid #fff;
+          box-shadow:0 0 0 6px rgba(232,106,51,0.28), 0 4px 12px rgba(15,23,42,0.3);
+          display:flex;align-items:center;justify-content:center;
+          color:#fff;font-size:15px;font-weight:800;line-height:1;
+        ">+</div>
+        ${
+          quickAdd.name
+            ? `<div style="
+                margin-top:4px;background:#172326;color:#fff;
+                padding:2px 7px;border-radius:6px;font-size:11px;font-weight:600;
+                box-shadow:0 3px 8px rgba(15,23,42,0.25);
+                max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+              ">${escapeHtml(quickAdd.name)}</div>`
+            : ''
+        }
+      </div>
+    `;
+
+    if (engineMode === 'preview' && leafletMapRef.current) {
+      const icon = L.divIcon({
+        className: 'roadbook-custom-div-icon',
+        html: pinHtml,
+        iconSize: [150, 52],
+        iconAnchor: [75, 13],
+      });
+      leafletTempPinRef.current = L.marker([quickAdd.lat, quickAdd.lng], {
+        icon,
+        zIndexOffset: 1500,
+        interactive: false,
+      }).addTo(leafletMapRef.current);
+    }
+
+    if (engineMode === 'amap' && amapInstanceRef.current && amapSdkRef.current) {
+      const AMap = amapSdkRef.current;
+      const pin = new AMap.Marker({
+        position: [quickAdd.lng, quickAdd.lat],
+        content: pinHtml,
+        offset: new AMap.Pixel(-75, -13),
+        zIndex: 300,
+      });
+      amapInstanceRef.current.add(pin);
+      amapTempPinRef.current = pin;
+    }
+
+    return () => {
+      if (leafletTempPinRef.current && leafletMapRef.current) {
+        leafletMapRef.current.removeLayer(leafletTempPinRef.current);
+        leafletTempPinRef.current = null;
+      }
+      if (amapTempPinRef.current && amapInstanceRef.current) {
+        amapInstanceRef.current.remove(amapTempPinRef.current);
+        amapTempPinRef.current = null;
+      }
+    };
+  }, [quickAdd?.lng, quickAdd?.lat, quickAdd?.name, engineMode]);
 
   // 7. Fly to focused marker whenever user clicks a card in the itinerary
   useEffect(() => {
@@ -1062,6 +1311,176 @@ export const MapPanel: React.FC<MapPanelProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Map Click Quick-Add to Day Popover Card */}
+      {quickAdd && !pickRequest && days.length > 0 && (
+        <div
+          role="dialog"
+          aria-label="添加地图地点到行程"
+          data-map-quick-add="true"
+          className="pointer-events-auto absolute bottom-16 left-1/2 z-[950] w-[368px] max-w-[calc(100%-24px)] -translate-x-1/2 rounded-2xl border border-slate-200/90 bg-white/96 p-3.5 shadow-2xl backdrop-blur-md"
+        >
+          <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#E86A33] text-white shadow-xs">
+                <Plus className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-bold text-slate-900">将此地点添加到行程</span>
+                  {quickAdd.fromHotspot && (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                      <Sparkles className="h-2.5 w-2.5" />
+                      高德地标
+                    </span>
+                  )}
+                  {quickAdd.loading && (
+                    <Loader2 className="h-3 w-3 animate-spin text-[#0E6B74]" />
+                  )}
+                </div>
+                <div className="truncate text-[11px] text-slate-500">
+                  {quickAdd.address}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setQuickAdd(null)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
+              title="关闭"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const finalName = quickAdd.name.trim() || `${quickAdd.city || '海南'}自选地点`;
+              const targetDayId = days.some((d) => d.id === quickAdd.dayId)
+                ? quickAdd.dayId
+                : days[0].id;
+              onQuickAddPlace({
+                dayId: targetDayId,
+                targetType: quickAdd.targetType,
+                name: finalName,
+                city: quickAdd.city || '海南',
+                address: quickAdd.address,
+                notes: quickAdd.notes.trim(),
+                lng: quickAdd.lng,
+                lat: quickAdd.lat,
+              });
+              setQuickAdd(null);
+            }}
+            className="mt-2.5 space-y-2.5"
+          >
+            {/* Place Name */}
+            <input
+              type="text"
+              value={quickAdd.name}
+              onChange={(e) => setQuickAdd((p) => (p ? { ...p, name: e.target.value } : null))}
+              placeholder={quickAdd.loading ? '正在识别地点名称...' : '输入或修改地点名称'}
+              className="w-full rounded-xl border border-slate-200 bg-[#FAF8F4] px-3 py-1.5 text-xs font-semibold text-slate-800 placeholder:text-slate-400 focus:border-[#0E6B74] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0E6B74]/15"
+            />
+
+            {/* Target Day Selector */}
+            <div>
+              <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                <span>选择添加到哪一天</span>
+                <span className="text-[10px] font-normal text-slate-400">
+                  {(() => {
+                    const idx = days.findIndex((d) => d.id === quickAdd.dayId);
+                    return idx >= 0 ? `Day ${idx + 1} · ${days[idx].title}` : '';
+                  })()}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {days.map((d, idx) => {
+                  const active = quickAdd.dayId === d.id;
+                  return (
+                    <button
+                      key={d.id}
+                      type="button"
+                      data-quick-add-day={d.id}
+                      onClick={() => setQuickAdd((p) => (p ? { ...p, dayId: d.id } : null))}
+                      className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition border ${
+                        active
+                          ? 'border-transparent text-white shadow-xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                      style={active ? { backgroundColor: d.color } : undefined}
+                    >
+                      <span
+                        className="h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: active ? '#fff' : d.color }}
+                      />
+                      D{idx + 1}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Target Place Category */}
+            <div className="grid grid-cols-5 gap-1">
+              {(
+                [
+                  { id: 'attraction', label: '景点' },
+                  { id: 'breakfast', label: '早餐' },
+                  { id: 'lunch', label: '午餐' },
+                  { id: 'dinner', label: '晚餐' },
+                  { id: 'hotel', label: '住宿' },
+                ] as Array<{ id: PlaceCategory; label: string }>
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-quick-add-type={opt.id}
+                  onClick={() => setQuickAdd((p) => (p ? { ...p, targetType: opt.id } : null))}
+                  className={`rounded-lg py-1 text-[11px] font-semibold transition border ${
+                    quickAdd.targetType === opt.id
+                      ? 'border-[#0E6B74] bg-teal-50 text-[#0E6B74]'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Optional Notes */}
+            <input
+              type="text"
+              value={quickAdd.notes}
+              onChange={(e) => setQuickAdd((p) => (p ? { ...p, notes: e.target.value } : null))}
+              placeholder="备注 / 游玩贴士（可选）"
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 placeholder:text-slate-400 focus:border-[#0E6B74] focus:outline-none"
+            />
+
+            <div className="flex items-center justify-between pt-0.5">
+              <span className="text-[10px] font-mono text-slate-400">
+                {quickAdd.lng.toFixed(4)}, {quickAdd.lat.toFixed(4)}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setQuickAdd(null)}
+                  className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 transition"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1 rounded-xl bg-[#0E6B74] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#0B565D] transition"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  添加到 Day {Math.max(1, days.findIndex((d) => d.id === quickAdd.dayId) + 1)}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Bottom Floating Day Route Legend */}
       <div className="pointer-events-none absolute bottom-5 inset-x-14 z-[500] flex justify-center">

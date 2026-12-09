@@ -1,6 +1,6 @@
 import { HAINAN_CURATED_POIS } from '../data/hainanPois';
 import { PoiSuggestion } from '../types/roadbook';
-import { inferNearestHainanCity } from '../utils/geo';
+import { haversineDistanceKm, inferNearestHainanCity } from '../utils/geo';
 
 declare global {
   interface Window {
@@ -310,16 +310,45 @@ export async function searchHainanPois(
 export async function reverseGeocodeHainan(
   lng: number,
   lat: number,
-): Promise<{ name: string; city: string; address: string }> {
+): Promise<{
+  name: string;
+  city: string;
+  address: string;
+  suggestedCategory?: 'attraction' | 'food' | 'hotel';
+  matchedPoi?: boolean;
+}> {
   const fallbackCity = inferNearestHainanCity(lng, lat);
   const fallbackAddress = `海南省${fallbackCity}（${lng.toFixed(4)}, ${lat.toFixed(4)}）`;
 
+  // Check if user clicked close to a curated Hainan POI (useful in preview mode & as fast fallback)
+  let nearestPoi: PoiSuggestion | null = null;
+  let nearestDistKm = Infinity;
+  for (const poi of HAINAN_CURATED_POIS) {
+    const dist = haversineDistanceKm(lng, lat, poi.lng, poi.lat);
+    if (dist < nearestDistKm) {
+      nearestDistKm = dist;
+      nearestPoi = poi;
+    }
+  }
+
+  const localFallback =
+    nearestPoi && nearestDistKm <= 2.5
+      ? {
+          name: nearestPoi.name,
+          city: nearestPoi.city,
+          address: nearestPoi.address,
+          suggestedCategory: nearestPoi.category,
+          matchedPoi: true,
+        }
+      : {
+          name: `${fallbackCity}地图选点`,
+          city: fallbackCity,
+          address: fallbackAddress,
+          matchedPoi: false,
+        };
+
   if (!loadedAMap) {
-    return {
-      name: `${fallbackCity}自选坐标点`,
-      city: fallbackCity,
-      address: fallbackAddress,
-    };
+    return localFallback;
   }
 
   return new Promise((resolve) => {
@@ -331,26 +360,30 @@ export async function reverseGeocodeHainan(
           const re = result.regeocode;
           const comp = re.addressComponent || {};
           const city = (comp.city || comp.district || fallbackCity).replace(/[市县区]$/, '');
-          const firstPoi = Array.isArray(re.pois) && re.pois[0] ? re.pois[0].name : '';
+          const firstPoi = Array.isArray(re.pois) && re.pois[0] ? re.pois[0] : null;
+          const poiTypeStr = String(firstPoi?.type || '');
+          let suggestedCategory: 'attraction' | 'food' | 'hotel' | undefined;
+          if (/餐饮|美食|小吃|咖啡|茶艺/.test(poiTypeStr)) {
+            suggestedCategory = 'food';
+          } else if (/住宿|酒店|宾馆|民宿|度假村/.test(poiTypeStr)) {
+            suggestedCategory = 'hotel';
+          } else if (firstPoi?.name) {
+            suggestedCategory = 'attraction';
+          }
+
           resolve({
-            name: firstPoi || comp.township || `${city}自选坐标点`,
+            name: firstPoi?.name || comp.township || localFallback.name,
             city: city || fallbackCity,
             address: re.formattedAddress || fallbackAddress,
+            suggestedCategory,
+            matchedPoi: Boolean(firstPoi?.name),
           });
           return;
         }
-        resolve({
-          name: `${fallbackCity}自选坐标点`,
-          city: fallbackCity,
-          address: fallbackAddress,
-        });
+        resolve(localFallback);
       });
     } catch {
-      resolve({
-        name: `${fallbackCity}自选坐标点`,
-        city: fallbackCity,
-        address: fallbackAddress,
-      });
+      resolve(localFallback);
     }
   });
 }

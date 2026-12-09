@@ -49,7 +49,7 @@ import {
   saveAmapConfigToServer,
   saveRoadbookToServer,
 } from './services/apiClient';
-import { MapPanel } from './components/MapPanel';
+import { MapPanel, MapQuickAddPayload } from './components/MapPanel';
 import { DayCard, DraggedSpotRef } from './components/DayCard';
 import { AmapConfigModal } from './components/AmapConfigModal';
 import { PlanSwitcherBar } from './components/PlanSwitcherBar';
@@ -712,6 +712,97 @@ export function App() {
     [pickRequest, showToast],
   );
 
+  const handleQuickAddPlaceFromMap = useCallback(
+    (payload: MapQuickAddPayload) => {
+      const targetDayIdx = roadbook.days.findIndex((d) => d.id === payload.dayId);
+      if (targetDayIdx === -1) return;
+      const dayLabel = `Day ${targetDayIdx + 1}`;
+      const snapshot = workspace;
+
+      if (payload.targetType === 'attraction') {
+        const newSpot: SpotItem = {
+          id: generateId('spot'),
+          name: payload.name,
+          city: payload.city || '海南',
+          address: payload.address,
+          tag: '地图点选',
+          notes: payload.notes,
+          lng: payload.lng,
+          lat: payload.lat,
+        };
+        setRoadbook((prev) => ({
+          ...prev,
+          days: prev.days.map((d) =>
+            d.id === payload.dayId ? { ...d, spots: [...d.spots, newSpot] } : d,
+          ),
+        }));
+        setFocusedMarkerId(newSpot.id);
+        showToast(`已将「${payload.name}」添加到 ${dayLabel} 景点`, snapshot);
+        return;
+      }
+
+      if (payload.targetType === 'hotel') {
+        const targetHotelId = roadbook.days[targetDayIdx].hotel.id;
+        setRoadbook((prev) => ({
+          ...prev,
+          days: prev.days.map((d) =>
+            d.id === payload.dayId
+              ? {
+                  ...d,
+                  hotel: {
+                    ...d.hotel,
+                    name: payload.name,
+                    city: payload.city || '海南',
+                    address: payload.address,
+                    notes: payload.notes || d.hotel.notes,
+                    lng: payload.lng,
+                    lat: payload.lat,
+                  },
+                }
+              : d,
+          ),
+        }));
+        setFocusedMarkerId(targetHotelId);
+        showToast(`已将「${payload.name}」设为 ${dayLabel} 住宿酒店（当日终点 / 次日出发点）`, snapshot);
+        return;
+      }
+
+      // Breakfast / Lunch / Dinner
+      const mealType = payload.targetType;
+      const mealLabelMap: Record<MealType, string> = {
+        breakfast: '早餐',
+        lunch: '午餐',
+        dinner: '晚餐',
+      };
+      const targetMealId = roadbook.days[targetDayIdx].meals[mealType].id;
+      setRoadbook((prev) => ({
+        ...prev,
+        days: prev.days.map((d) =>
+          d.id === payload.dayId
+            ? {
+                ...d,
+                meals: {
+                  ...d.meals,
+                  [mealType]: {
+                    ...d.meals[mealType],
+                    name: payload.name,
+                    city: payload.city || '海南',
+                    address: payload.address,
+                    notes: payload.notes || d.meals[mealType].notes,
+                    lng: payload.lng,
+                    lat: payload.lat,
+                  },
+                },
+              }
+            : d,
+        ),
+      }));
+      setFocusedMarkerId(targetMealId);
+      showToast(`已将「${payload.name}」设为 ${dayLabel} ${mealLabelMap[mealType]}`, snapshot);
+    },
+    [roadbook.days, workspace, setRoadbook, showToast],
+  );
+
   // --- Export / Import / Reset ---
   const handleExportJson = () => {
     const blob = new Blob([JSON.stringify(workspace, null, 2)], { type: 'application/json' });
@@ -1176,6 +1267,7 @@ export function App() {
             pickRequest={pickRequest}
             onCancelPick={() => setPickRequest(null)}
             onMapPicked={handleMapPicked}
+            onQuickAddPlace={handleQuickAddPlaceFromMap}
             onMetricsUpdate={setRouteMetrics}
           />
         </section>
