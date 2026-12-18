@@ -198,6 +198,17 @@ export function formatDuration(minutes: number): string {
   return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`;
 }
 
+export function addDaysToIsoDateStr(startDate: string, offsetDays: number): string {
+  if (!startDate) return '';
+  const parts = startDate.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return '';
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + offsetDays));
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export function addDaysToDateStr(startDate: string, offsetDays: number): string {
   if (!startDate) return '';
   const parts = startDate.split('-').map(Number);

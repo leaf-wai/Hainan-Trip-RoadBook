@@ -143,3 +143,12 @@ export interface DayRouteMetrics {
   durationMin: number;
   isRealDriving: boolean;
 }
+
+export interface SpotWeatherData {
+  code: number;
+  tMin: number;
+  tMax: number;
+  rainProb: number | null;
+  isPast: boolean;
+  date: string;
+}

@@ -40,8 +40,16 @@ import {
   RoutePlan,
   SpotItem,
 } from './types/roadbook';
-import { formatDuration, generateId } from './utils/geo';
+import { addDaysToIsoDateStr, formatDuration, generateId } from './utils/geo';
 import { reverseGeocodeHainan } from './services/amapService';
+import {
+  WeatherLookupResult,
+  WeatherQueryTarget,
+  clearWeatherClientCache,
+  fetchMissingWeather,
+  getCachedWeatherSnapshot,
+  getWeatherCacheKey,
+} from './services/weatherService';
 import {
   clearAmapConfigOnServer,
   fetchAmapStatus,
@@ -81,6 +89,9 @@ export function App() {
   const [selectedDayId, setSelectedDayId] = useState<string | 'all'>('all');
   const [focusedMarkerId, setFocusedMarkerId] = useState<string | null>(null);
   const [routeMetrics, setRouteMetrics] = useState<Record<string, DayRouteMetrics>>({});
+  const [weatherMap, setWeatherMap] = useState<Record<string, WeatherLookupResult>>({});
+  const [weatherRefreshNonce, setWeatherRefreshNonce] = useState(0);
+  const [weatherLoading, setWeatherLoading] = useState(false);
   const [configModalOpen, setConfigModalOpen] = useState(false);
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [pickRequest, setPickRequest] = useState<MapPickRequest | null>(null);
@@ -229,6 +240,100 @@ export function App() {
 
     return () => window.clearTimeout(timer);
   }, [workspace, hydratedFromServer, draggedSpot, draggedDayId]);
+
+  // Automatic weather fetching whenever active plan's spots, day order, or startDate changes
+  const weatherTargets = useMemo<WeatherQueryTarget[]>(() => {
+    if (!roadbook.startDate) return [];
+    const list: WeatherQueryTarget[] = [];
+    roadbook.days.forEach((d, idx) => {
+      const isoDate = addDaysToIsoDateStr(roadbook.startDate, idx);
+      if (!isoDate) return;
+      for (const s of d.spots) {
+        if (Number.isFinite(s.lat) && Number.isFinite(s.lng)) {
+          list.push({ lat: s.lat, lng: s.lng, date: isoDate });
+        }
+      }
+    });
+    return list;
+  }, [roadbook.days, roadbook.startDate]);
+
+  const weatherSignature = useMemo(() => {
+    const keys = new Set<string>();
+    for (const t of weatherTargets) {
+      keys.add(getWeatherCacheKey(t.lat, t.lng, t.date));
+    }
+    return Array.from(keys).sort().join('|');
+  }, [weatherTargets]);
+
+  useEffect(() => {
+    if (!weatherSignature) {
+      setWeatherLoading(false);
+      return;
+    }
+    if (draggedSpot || draggedDayId) return;
+
+    const cached = getCachedWeatherSnapshot(weatherTargets);
+    const missingKeys: string[] = [];
+    for (const t of weatherTargets) {
+      const k = getWeatherCacheKey(t.lat, t.lng, t.date);
+      if (!cached[k]) missingKeys.push(k);
+    }
+
+    if (missingKeys.length === 0) {
+      setWeatherMap((prev) => ({ ...prev, ...cached }));
+      setWeatherLoading(false);
+      return;
+    }
+
+    // Show subtle loading pills for uncached spots
+    setWeatherMap((prev) => {
+      const next = { ...prev, ...cached };
+      for (const k of missingKeys) {
+        if (!next[k]) next[k] = { status: 'loading' };
+      }
+      return next;
+    });
+
+    const controller = new AbortController();
+    let active = true;
+    setWeatherLoading(true);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const fetched = await fetchMissingWeather(weatherTargets, controller.signal);
+        if (!active) return;
+        setWeatherMap((prev) => ({ ...prev, ...fetched }));
+      } catch (err) {
+        if (!active || controller.signal.aborted) return;
+        console.error('Auto weather fetch failed:', err);
+        setWeatherMap((prev) => {
+          const next = { ...prev };
+          for (const k of missingKeys) {
+            if (next[k]?.status === 'loading') {
+              next[k] = { status: 'error' };
+            }
+          }
+          return next;
+        });
+      } finally {
+        if (active) setWeatherLoading(false);
+      }
+    }, 220);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [weatherSignature, weatherRefreshNonce, draggedSpot, draggedDayId]);
+
+  const handleRefreshWeather = () => {
+    clearWeatherClientCache();
+    setWeatherMap({});
+    setWeatherRefreshNonce((n) => n + 1);
+    showToast('正在重新查询各景点当天天气...');
+  };
 
   // --- Multi-Plan CRUD ---
   const handleSelectPlan = (planId: string) => {
@@ -1089,6 +1194,16 @@ export function App() {
                   className="bg-transparent font-medium text-slate-700 focus:outline-none cursor-pointer"
                 />
               </label>
+              <button
+                type="button"
+                onClick={handleRefreshWeather}
+                disabled={weatherLoading || !roadbook.startDate}
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-sky-700 hover:bg-sky-50 disabled:opacity-45 transition"
+                title="自动查询各景点当天天气（支持未来 16 天预报及近 90 天历史），点击手动刷新"
+              >
+                <Cloud className={`h-3 w-3 ${weatherLoading ? 'animate-pulse' : ''}`} />
+                <span className="hidden md:inline">{weatherLoading ? '查天气中' : '刷新天气'}</span>
+              </button>
               <span className="hidden md:inline text-slate-300">|</span>
               <span className="inline-flex items-center gap-1 font-medium text-slate-700">
                 <MapPin className="h-3 w-3 text-[#0E6B74]" />
@@ -1351,6 +1466,7 @@ export function App() {
                   hasNextDay={idx < roadbook.days.length - 1}
                   previousDayHotel={idx > 0 ? roadbook.days[idx - 1].hotel : undefined}
                   metrics={routeMetrics[day.id]}
+                  weatherMap={weatherMap}
                   focusedMarkerId={focusedMarkerId}
                   activePickRequest={pickRequest}
                   draggedSpot={draggedSpot}

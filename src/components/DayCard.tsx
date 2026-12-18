@@ -28,9 +28,11 @@ import {
   PoiSuggestion,
   SpotItem,
 } from '../types/roadbook';
-import { addDaysToDateStr, formatDuration, generateId } from '../utils/geo';
+import { addDaysToDateStr, addDaysToIsoDateStr, formatDuration, generateId } from '../utils/geo';
 import { PlaceSearchInput } from './PlaceSearchInput';
 import { useFlipList } from '../hooks/useFlipList';
+import { WeatherLookupResult, getWeatherCacheKey } from '../services/weatherService';
+import { WeatherBadge } from './WeatherBadge';
 
 export interface PendingSpotDraft {
   name: string;
@@ -57,6 +59,7 @@ interface DayCardProps {
   hasNextDay: boolean;
   previousDayHotel?: HotelItem;
   metrics?: DayRouteMetrics;
+  weatherMap?: Record<string, WeatherLookupResult>;
   focusedMarkerId: string | null;
   activePickRequest: MapPickRequest | null;
   draggedSpot: DraggedSpotRef | null;
@@ -139,6 +142,7 @@ export const DayCard: React.FC<DayCardProps> = ({
   hasNextDay,
   previousDayHotel,
   metrics,
+  weatherMap,
   focusedMarkerId,
   activePickRequest,
   draggedSpot,
@@ -216,6 +220,7 @@ export const DayCard: React.FC<DayCardProps> = ({
   };
 
   const dateText = addDaysToDateStr(startDate, dayIndex);
+  const isoDate = addDaysToIsoDateStr(startDate, dayIndex);
 
   // When user picked a location on the map for a new spot in this day, auto-fill the form
   useEffect(() => {
@@ -696,6 +701,13 @@ export const DayCard: React.FC<DayCardProps> = ({
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-sm font-semibold text-slate-800">{spot.name}</span>
+                            {isoDate && weatherMap && (
+                              <WeatherBadge
+                                spotId={spot.id}
+                                spotName={spot.name}
+                                weather={weatherMap[getWeatherCacheKey(spot.lat, spot.lng, isoDate)]}
+                              />
+                            )}
                             {spot.city && (
                               <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
                                 {spot.city}

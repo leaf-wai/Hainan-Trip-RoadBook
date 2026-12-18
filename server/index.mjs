@@ -2,6 +2,11 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fetchBatchDailyWeather } from './weather-utils.mjs';
+
+const weatherCache = new Map();
+const WEATHER_CACHE_TTL_MS = 30 * 60 * 1000;
+const WEATHER_CACHE_MAX_ENTRIES = 200;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -336,6 +341,43 @@ const server = http.createServer(async (req, res) => {
       method === 'GET'
     ) {
       await handleAmapLoaderScript(res);
+      return;
+    }
+
+    // 4b. Weather batch query endpoint (Open-Meteo proxy with 30-min in-memory cache)
+    if (urlObj.pathname === '/api/weather' && method === 'GET') {
+      const coordsParam = urlObj.searchParams.get('coords') || '';
+      const startDate = urlObj.searchParams.get('start') || '';
+      const endDate = urlObj.searchParams.get('end') || '';
+      const cacheKey = `${coordsParam}|${startDate}|${endDate}`;
+      const cached = weatherCache.get(cacheKey);
+      const now = Date.now();
+      if (cached && now - cached.savedAt < WEATHER_CACHE_TTL_MS) {
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=1800',
+        });
+        res.end(cached.body);
+        return;
+      }
+
+      try {
+        const result = await fetchBatchDailyWeather({ coordsParam, startDate, endDate });
+        const body = JSON.stringify(result);
+        if (weatherCache.size >= WEATHER_CACHE_MAX_ENTRIES) {
+          const oldestKey = weatherCache.keys().next().value;
+          if (oldestKey) weatherCache.delete(oldestKey);
+        }
+        weatherCache.set(cacheKey, { body, savedAt: now });
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=1800',
+        });
+        res.end(body);
+      } catch (err) {
+        console.error('[Weather Proxy Error]', err);
+        sendJson(res, 502, { error: '查询天气服务失败' });
+      }
       return;
     }
 
